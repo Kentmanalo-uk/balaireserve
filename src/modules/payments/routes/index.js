@@ -97,7 +97,7 @@ router.get('/', requireAuth, requireRole('admin', 'staff'), async (req, res) => 
     ${where}
   `).get(...summaryParams);
 
-  const totalCollected = (await db.prepare(`SELECT COALESCE(SUM(amount),0) AS t FROM payments WHERE status IN ('received','verified')`).get()).t;
+  const totalCollected = (await db.prepare(`SELECT COALESCE(SUM(amount),0) AS t FROM payments WHERE status IN ('received','verified') AND payment_type <> 'refund'`).get()).t;
   const methods  = ['cash', 'gcash', 'bank_transfer', 'credit_card', 'check'];
   const statuses = ['received', 'verified', 'refunded'];
 

@@ -115,6 +115,34 @@ const STEPS = [
       return r;
     },
   },
+  {
+    key: 'schema_step_remove_test_reservations_v2',
+    when: () => !isLocalCopy(),
+    run: async () => {
+      const refs = [
+        'BK-2026-0027','BK-2026-0028','BK-2026-0029',
+        'BK-2026-0032','BK-2026-0033',
+        'BK-2026-0035','BK-2026-0036','BK-2026-0037',
+      ];
+      const ph = refs.map(() => '?').join(',');
+      const rows = await db.prepare(`SELECT id FROM reservations WHERE booking_ref IN (${ph})`).all(...refs);
+      if (!rows.length) return { changes: 0 };
+      const ids = rows.map(r => r.id);
+      for (const id of ids) {
+        await db.prepare('DELETE FROM reservation_status_history WHERE reservation_id = ?').run(id);
+        await db.prepare('DELETE FROM reservation_items WHERE reservation_id = ?').run(id);
+        await db.prepare('DELETE FROM payments WHERE reservation_id = ?').run(id);
+        await db.prepare('DELETE FROM qr_codes WHERE reservation_id = ?').run(id);
+        await db.prepare('DELETE FROM feedback WHERE reservation_id = ?').run(id);
+        await db.prepare('DELETE FROM guests WHERE reservation_id = ?').run(id);
+        await db.prepare('DELETE FROM crm_activities WHERE description LIKE CONCAT(\'%\', (SELECT booking_ref FROM reservations WHERE id = ?), \'%\')').run(id);
+        await db.prepare('DELETE FROM notifications WHERE link LIKE CONCAT(\'/reservations/\', ?)').run(id);
+        await db.prepare('DELETE FROM reservations WHERE id = ?').run(id);
+      }
+      console.log('[schema] removed', ids.length, 'test/dummy reservation(s):', refs.join(', '));
+      return { changes: ids.length };
+    },
+  },
 ];
 
 function isLocalCopy() {

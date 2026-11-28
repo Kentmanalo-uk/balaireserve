@@ -18,14 +18,15 @@ router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
   // ΓöÇΓöÇ Revenue Trend (12 months) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   const revenueTrend = await db.prepare(`
     SELECT DATE_FORMAT(payment_date, '%Y-%m') AS month, SUM(amount) AS revenue
-    FROM payments WHERE status IN ('received','verified') AND payment_date >= DATE_SUB(CURDATE(), INTERVAL 12 MONTH)
+    FROM payments WHERE status IN ('received','verified') AND payment_type <> 'refund'
+      AND payment_date >= DATE_SUB(CURDATE(), INTERVAL 12 MONTH)
     GROUP BY month ORDER BY month
   `).all();
 
   // ΓöÇΓöÇ Reservation Trend (12 months) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   const resTrend = await db.prepare(`
     SELECT DATE_FORMAT(created_at, '%Y-%m') AS month, COUNT(*) AS total,
-           SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) AS cancelled
+           SUM(CASE WHEN status IN ('cancelled','rejected') THEN 1 ELSE 0 END) AS cancelled
     FROM reservations WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 12 MONTH)
     GROUP BY month ORDER BY month
   `).all();
@@ -49,6 +50,7 @@ router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
   const eventDemand = await db.prepare(`
     SELECT event_type, COUNT(*) AS cnt, SUM(total_cost) AS revenue
     FROM events WHERE event_date >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH)
+      AND status NOT IN ('cancelled','rejected')
     GROUP BY event_type ORDER BY cnt DESC
   `).all();
 
@@ -63,7 +65,7 @@ router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
   const cancRate = await db.prepare(`
     SELECT
       COUNT(*) AS total,
-      SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) AS cancelled
+      SUM(CASE WHEN status IN ('cancelled','rejected') THEN 1 ELSE 0 END) AS cancelled
     FROM reservations WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)
   `).get();
   const cancellationRate = cancRate.total > 0 ? Math.round((cancRate.cancelled / cancRate.total) * 100) : 0;
@@ -77,12 +79,12 @@ router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
   const peakDaysLabeled = peakDays.map(r => ({ day: dayNames[r.dow] || r.dow, cnt: r.cnt }));
 
   // ΓöÇΓöÇ Month-over-month comparison ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-  const thisMonthRev = (await db.prepare(`SELECT COALESCE(SUM(amount),0) AS rev FROM payments WHERE status IN ('received','verified') AND DATE_FORMAT(payment_date,'%Y-%m')=?`).get(thisMonth)).rev;
-  const lastMonthRev = (await db.prepare(`SELECT COALESCE(SUM(amount),0) AS rev FROM payments WHERE status IN ('received','verified') AND DATE_FORMAT(payment_date,'%Y-%m')=?`).get(lastMonth)).rev;
+  const thisMonthRev = (await db.prepare(`SELECT COALESCE(SUM(amount),0) AS rev FROM payments WHERE status IN ('received','verified') AND payment_type <> 'refund' AND DATE_FORMAT(payment_date,'%Y-%m')=?`).get(thisMonth)).rev;
+  const lastMonthRev = (await db.prepare(`SELECT COALESCE(SUM(amount),0) AS rev FROM payments WHERE status IN ('received','verified') AND payment_type <> 'refund' AND DATE_FORMAT(payment_date,'%Y-%m')=?`).get(lastMonth)).rev;
   const revChange    = lastMonthRev > 0 ? Math.round(((thisMonthRev - lastMonthRev) / lastMonthRev) * 100) : null;
 
-  const thisMonthRes = (await db.prepare(`SELECT COUNT(*) AS cnt FROM reservations WHERE DATE_FORMAT(created_at,'%Y-%m')=?`).get(thisMonth)).cnt;
-  const lastMonthRes = (await db.prepare(`SELECT COUNT(*) AS cnt FROM reservations WHERE DATE_FORMAT(created_at,'%Y-%m')=?`).get(lastMonth)).cnt;
+  const thisMonthRes = (await db.prepare(`SELECT COUNT(*) AS cnt FROM reservations WHERE status NOT IN ('cancelled','rejected') AND DATE_FORMAT(created_at,'%Y-%m')=?`).get(thisMonth)).cnt;
+  const lastMonthRes = (await db.prepare(`SELECT COUNT(*) AS cnt FROM reservations WHERE status NOT IN ('cancelled','rejected') AND DATE_FORMAT(created_at,'%Y-%m')=?`).get(lastMonth)).cnt;
   const resChange    = lastMonthRes > 0 ? Math.round(((thisMonthRes - lastMonthRes) / lastMonthRes) * 100) : null;
 
   // ΓöÇΓöÇ AI Insights ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
@@ -92,7 +94,8 @@ router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
   // Uses last 3 months average to project next month
   const last3MonthsRevenue = await db.prepare(`
     SELECT DATE_FORMAT(payment_date, '%Y-%m') AS month, SUM(amount) AS revenue
-    FROM payments WHERE status IN ('received','verified') AND payment_date >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)
+    FROM payments WHERE status IN ('received','verified') AND payment_type <> 'refund'
+      AND payment_date >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)
     GROUP BY month ORDER BY month DESC LIMIT 3
   `).all();
   const avgRevenue = last3MonthsRevenue.length > 0
@@ -101,7 +104,8 @@ router.get('/', requireAuth, requireRole('admin'), async (req, res) => {
 
   const last3MonthsRes = (await db.prepare(`
     SELECT COUNT(*) AS cnt FROM reservations
-    WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)
+    WHERE status NOT IN ('cancelled','rejected')
+      AND created_at >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)
   `).get()).cnt;
   const projectedRes = Math.round(last3MonthsRes / 3);
 

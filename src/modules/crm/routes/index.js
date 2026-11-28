@@ -32,7 +32,7 @@ router.get('/', requireAuth, async (req, res) => {
   const total     = (await db.prepare(`SELECT COUNT(*) AS cnt FROM customers ${where}`).get(...params)).cnt;
   const customers = await db.prepare(`
     SELECT c.*,
-      (SELECT COUNT(*) FROM reservations WHERE customer_id = c.id) AS total_bookings,
+      (SELECT COUNT(*) FROM reservations WHERE customer_id = c.id AND status NOT IN ('cancelled','rejected')) AS total_bookings,
       (SELECT MAX(created_at) FROM reservations WHERE customer_id = c.id) AS last_booking
     FROM customers c ${where}
     ORDER BY c.first_name
@@ -144,7 +144,8 @@ router.get('/customers/:id', requireAuth, async (req, res) => {
   const totalSpent = (await db.prepare(`
     SELECT COALESCE(SUM(p.amount),0) AS total
     FROM payments p JOIN reservations r ON r.id=p.reservation_id
-    WHERE r.customer_id=? AND p.status IN ('received','verified')
+    WHERE r.customer_id=? AND p.status IN ('received','verified') AND p.payment_type <> 'refund'
+      AND r.status NOT IN ('cancelled','rejected')
   `).get(customer.id)).total;
 
   res.render('crm/customer-profile', {

@@ -70,7 +70,7 @@ router.get('/sales', requireAuth, requireRole('admin'), async (req, res) => {
            SUM(amount) AS total,
            COUNT(*) AS transactions
     FROM payments
-    WHERE status IN ('received','verified')
+    WHERE status IN ('received','verified') AND payment_type <> 'refund'
       AND payment_date >= ? AND payment_date <= ?
     GROUP BY period
     ORDER BY period
@@ -83,7 +83,9 @@ router.get('/sales', requireAuth, requireRole('admin'), async (req, res) => {
   const byType = await db.prepare(`
     SELECT r.reservation_type, SUM(p.amount) AS total
     FROM payments p JOIN reservations r ON r.id=p.reservation_id
-    WHERE p.status IN ('received','verified') AND p.payment_date >= ? AND p.payment_date <= ?
+    WHERE p.status IN ('received','verified') AND p.payment_type <> 'refund'
+      AND r.status NOT IN ('cancelled','rejected')
+      AND p.payment_date >= ? AND p.payment_date <= ?
     GROUP BY r.reservation_type
   `).all(fromDate, toDate + ' 23:59:59');
 
@@ -126,6 +128,7 @@ router.get('/reservations', requireAuth, requireRole('admin','staff'), async (re
   const typeSummary = await db.prepare(`
     SELECT reservation_type, COUNT(*) AS cnt FROM reservations
     WHERE created_at >= ? AND created_at <= ?
+      AND status NOT IN ('cancelled','rejected')
     GROUP BY reservation_type
   `).all(fromDate, toDate + ' 23:59:59');
 
@@ -155,11 +158,13 @@ router.get('/events', requireAuth, requireRole('admin','staff'), async (req, res
   const byType = await db.prepare(`
     SELECT event_type, COUNT(*) AS cnt, SUM(total_cost) AS revenue
     FROM events WHERE event_date >= ? AND event_date <= ?
+      AND status NOT IN ('cancelled','rejected')
     GROUP BY event_type
   `).all(fromDate, toDate);
 
-  const totalAttendees = events.reduce((s, e) => s + (e.num_attendees || 0), 0);
-  const totalRevenue   = events.reduce((s, e) => s + (e.total_cost || 0), 0);
+  const activeEvents   = events.filter(e => !['cancelled','rejected'].includes(e.status));
+  const totalAttendees = activeEvents.reduce((s, e) => s + (e.num_attendees || 0), 0);
+  const totalRevenue   = activeEvents.reduce((s, e) => s + (e.total_cost || 0), 0);
 
   res.render('reports/events', {
     title: 'Event Report', layout: 'layouts/main',
@@ -190,7 +195,8 @@ router.get('/export/:reportType', requireAuth, requireRole('admin'), async (req,
       FROM payments p
       JOIN reservations r ON r.id = p.reservation_id
       LEFT JOIN customers c ON c.id = r.customer_id
-      WHERE p.payment_date >= ? AND p.payment_date <= ?
+      WHERE p.status IN ('received','verified') AND p.payment_type <> 'refund'
+        AND p.payment_date >= ? AND p.payment_date <= ?
       ORDER BY p.payment_date
     `).all(fromDate, toDate + ' 23:59:59');
     headers  = ['id','booking_ref','customer','reservation_type','amount','payment_method','payment_date','payment_type','status'];
