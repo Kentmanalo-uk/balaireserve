@@ -24,7 +24,7 @@ const rateLimit   = require('express-rate-limit');
 // ΓöÇΓöÇ Xianfire Engine & Helpers ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 const xianfire = require('./src/xianfire/engine');
 const { xianHelpersMiddleware } = require('./src/xianfire/helpers');
-const { reconcileExpiredReservations } = require('./src/utils/reservationAvailability');
+const { reconcileExpiredReservations, startReservationAvailabilityReconciler } = require('./src/utils/reservationAvailability');
 const { withExistingPhotos, photosFirst } = require('./src/utils/catalog');
 const { publicSettings } = require('./src/utils/publicSettings');
 
@@ -338,14 +338,8 @@ app.get('/', async (req, res) => {
   });
 });
 
-app.use(async (req, res, next) => {
-  try {
-    await reconcileExpiredReservations(db);
-  } catch (error) {
-    console.error('[reconciler] Error during reconciliation:', error);
-  }
-  next();
-});
+// Reconcile expired reservations in the background (every 60 s), not on every request.
+startReservationAvailabilityReconciler(db, 60000);
 
 // ΓöÇΓöÇ Authentication ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 // Back-office modules are staff-only: customers are sent to their portal.

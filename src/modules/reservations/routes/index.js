@@ -456,14 +456,12 @@ router.post('/', requireAuth, requireRole('admin','staff'), async (req, res) => 
 
   if (result.error) return fail([{ msg: result.error }]);
 
-  // Generate QR code
-  try { await generateReservationQR(result.id, bookingRef); } catch { /* non-critical */ }
-
-  // Notify admins
-  await notifyAllAdmins('reservation', 'New Reservation', `${bookingRef} has been created.`, `/reservations/${result.id}`);
-  await notifyReservationCustomer(result.id, 'reservation', 'Booking Created',
+  // QR, notifications and emails run in the background — never delay the response.
+  generateReservationQR(result.id, bookingRef).catch(() => {});
+  notifyAllAdmins('reservation', 'New Reservation', `${bookingRef} has been created.`, `/reservations/${result.id}`).catch(() => {});
+  notifyReservationCustomer(result.id, 'reservation', 'Booking Created',
     `Your booking ${bookingRef} has been created by our front desk.` + (paymentNow > 0 ? ` We received your payment of ${peso(paymentNow)}.` : ''),
-    '/portal/my-reservations/' + result.id);
+    '/portal/my-reservations/' + result.id).catch(() => {});
 
   await req.audit('create', 'reservations', result.id, null, { bookingRef, reservation_type: type, total_amount: total, payment_now: paymentNow || 0 });
   req.session.flash = { success: `Reservation ${bookingRef} created successfully.` + (paymentNow > 0 ? ` Payment of ${peso(paymentNow)} recorded.` : '') };

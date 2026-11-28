@@ -518,6 +518,7 @@ router.post('/book',
     }),
   ],
   async (req, res) => {
+    const _bookStart = Date.now();
     const errors = validationResult(req);
     if (!errors.isEmpty()) { req.session.flash = { error: errors.array()[0].msg }; return res.redirect('/portal/book'); }
 
@@ -612,10 +613,7 @@ router.post('/book',
     if (!customer) { req.session.flash = { error: 'Could not create customer record.' }; return res.redirect('/portal/book'); }
 
     const bookingRef = await generateBookingRef();
-
-    // ═══════════════════════════════════════════════════════════════════════
-    // 🔧 THE FINAL FIX: Sanitize ALL values (including user fields) before SQLite binding
-    // ══════════════════════════════════════════════════════════════════════
+    console.log('[book] start user=%d type=%s item=%s pkg=%s ref=%s elapsed=%dms', user.id, reservation_type, itemId, pkgId, bookingRef, Date.now() - _bookStart);
     const V = {
       bookingRef:       bookingRef       != null ? String(bookingRef)       : null,
       customerId:       customer?.id     != null ? Number(customer.id)      : null,
@@ -727,11 +725,12 @@ router.post('/book',
       return res.redirect('/portal/book');
     }
     const resId = submission.id;
+    console.log('[book] booking %s created (id %d) for user %d', bookingRef, resId, user.id);
 
-    try { await generateReservationQR(resId, bookingRef); } catch (e) { console.error('[Portal] QR generation failed:', e.message); }
-
-    await notifyAllAdmins('reservation', 'New Online Booking', bookingRef + ' submitted by ' + (user.firstName || '') + ' ' + (user.lastName || '') + ' via ' + pmLabel, '/reservations/' + resId);
-    await notifyUser(user.id, 'reservation', 'Booking Submitted', 'Your booking ' + bookingRef + ' is awaiting payment. Pay the downpayment via ' + pmLabel + ' and upload your proof on the booking page; staff confirm it once verified.', '/portal/my-reservations/' + resId);
+    // QR, notifications and emails run in the background — never delay the redirect.
+    generateReservationQR(resId, bookingRef).catch(e => console.error('[book] QR failed:', e.message));
+    notifyAllAdmins('reservation', 'New Online Booking', bookingRef + ' submitted by ' + (user.firstName || '') + ' ' + (user.lastName || '') + ' via ' + pmLabel, '/reservations/' + resId).catch(() => {});
+    notifyUser(user.id, 'reservation', 'Booking Submitted', 'Your booking ' + bookingRef + ' is awaiting payment. Pay the downpayment via ' + pmLabel + ' and upload your proof on the booking page; staff confirm it once verified.', '/portal/my-reservations/' + resId).catch(() => {});
 
     req.session.flash = { success: 'Booking ' + bookingRef + ' submitted — it is awaiting payment. Pay the downpayment via ' + pmLabel + ', then upload a screenshot below. Your booking is confirmed once staff verify it.' };
     res.redirect('/portal/my-reservations/' + resId);

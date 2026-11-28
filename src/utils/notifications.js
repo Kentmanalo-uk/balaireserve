@@ -9,13 +9,16 @@ const db = require('../config/database');
 const { mailNotification } = require('./mailer');
 
 // Email the same notification to a users.id / customers.id (active accounts with an address only).
-async function emailUser(userId, title, message, link) {
-  const u = await db.prepare('SELECT email, first_name FROM users WHERE id = ? AND is_active = 1').get(userId);
-  if (u && u.email) mailNotification({ to: u.email, name: u.first_name, title, message, link });
+// Fire-and-forget: the caller does not wait for the email to be sent or even looked up.
+function emailUser(userId, title, message, link) {
+  db.prepare('SELECT email, first_name FROM users WHERE id = ? AND is_active = 1').get(userId)
+    .then(u => { if (u && u.email) mailNotification({ to: u.email, name: u.first_name, title, message, link }); })
+    .catch(() => {});
 }
-async function emailCustomer(customerId, title, message, link) {
-  const c = await db.prepare('SELECT email, first_name FROM customers WHERE id = ?').get(customerId);
-  if (c && c.email) mailNotification({ to: c.email, name: c.first_name, title, message, link });
+function emailCustomer(customerId, title, message, link) {
+  db.prepare('SELECT email, first_name FROM customers WHERE id = ?').get(customerId)
+    .then(c => { if (c && c.email) mailNotification({ to: c.email, name: c.first_name, title, message, link }); })
+    .catch(() => {});
 }
 
 /**
@@ -27,7 +30,7 @@ async function notifyStaff(userId, type, title, message, link = null) {
       INSERT INTO notifications (user_id, type, title, message, link)
       VALUES (?, ?, ?, ?, ?)
     `).run(userId, type, title, message, link);
-    await emailUser(userId, title, message, link);
+    emailUser(userId, title, message, link);
   } catch { /* non-critical */ }
 }
 
@@ -43,7 +46,7 @@ async function notifyCustomer(customerId, type, title, message, link = null) {
       INSERT INTO notifications (user_id, customer_id, type, title, message, link)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(c?.user_id || null, customerId, type, title, message, link);
-    await emailCustomer(customerId, title, message, c?.user_id ? link : null);
+    emailCustomer(customerId, title, message, c?.user_id ? link : null);
   } catch { /* non-critical */ }
 }
 
@@ -59,7 +62,7 @@ async function notifyUser(userId, type, title, message, link = null) {
       INSERT INTO notifications (user_id, type, title, message, link)
       VALUES (?, ?, ?, ?, ?)
     `).run(userId, type, title, message, link);
-    await emailUser(userId, title, message, link);
+    emailUser(userId, title, message, link);
   } catch { /* non-critical */ }
 }
 
@@ -100,7 +103,7 @@ async function notifyAllAdmins(type, title, message, link = null) {
     `);
     for (const a of admins) {
       await stmt.run(a.id, type, title, message, link);
-      await emailUser(a.id, title, message, link);
+      emailUser(a.id, title, message, link);
     }
   } catch { /* non-critical */ }
 }
