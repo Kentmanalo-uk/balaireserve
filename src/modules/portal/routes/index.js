@@ -151,7 +151,20 @@ async function requireCustomer(req, res, next) {
   if (STAFF_ROLES.includes(req.session.user.role)) {
     return res.redirect('/dashboard');
   }
+  await ensureCustomerRow(req.session.user);
   next();
+}
+
+async function ensureCustomerRow(user) {
+  if (!user) return;
+  try {
+    const exists = await db.prepare('SELECT 1 FROM customers WHERE user_id = ?').get(user.id);
+    if (exists) return;
+    const u = await db.prepare('SELECT first_name, last_name, email, phone FROM users WHERE id = ?').get(user.id);
+    if (!u) return;
+    const code = 'CUS-' + String(Date.now()).slice(-6);
+    await db.prepare('INSERT IGNORE INTO customers (user_id, customer_code, first_name, last_name, email, phone, status) VALUES (?, ?, ?, ?, ?, ?, ?)').run(user.id, code, u.first_name, u.last_name, u.email || '', u.phone || '', 'active');
+  } catch {}
 }
 
 // Online booking can be off for the whole site, or for one listing (src/utils/listingControls.js).

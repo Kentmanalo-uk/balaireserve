@@ -98,6 +98,23 @@ const STEPS = [
       return { changes: Object.values(removed).reduce((a, b) => a + b, 0) };
     },
   },
+  {
+    key: 'schema_step_restore_orphaned_customers',
+    when: () => !isLocalCopy(),
+    run: async () => {
+      const bak = await db.prepare("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'zbak_20261030_customers'").get();
+      if (!bak) return { changes: 0 };
+      const r = await db.prepare(`
+        INSERT IGNORE INTO customers (id, user_id, customer_code, first_name, last_name, email, phone, status, created_at, updated_at)
+        SELECT b.id, b.user_id, b.customer_code, b.first_name, b.last_name, b.email, b.phone, 'active', b.created_at, NOW()
+        FROM zbak_20261030_customers b
+        JOIN users u ON u.id = b.user_id
+        WHERE NOT EXISTS (SELECT 1 FROM customers c WHERE c.user_id = b.user_id)
+      `).run();
+      if (r.changes) console.log('[schema] restored', r.changes, 'orphaned customer row(s)');
+      return r;
+    },
+  },
 ];
 
 function isLocalCopy() {
