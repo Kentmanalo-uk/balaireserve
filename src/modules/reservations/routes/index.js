@@ -173,6 +173,8 @@ function readWalkInForm(body) {
   f.notes = normalizeNotes(body.notes);
   // Rooms, cottages or venues ticked on the checklist (item_ids[]).
   f.item_ids = items_.parseIdList(body.item_ids ?? body['item_ids[]']);
+  // A form opened before the checklist existed posts one room_id / cottage_id / venue_id.
+  if (!f.item_ids.length) f.item_ids = items_.parseIdList(field({ room: body.room_id, cottage: body.cottage_id, venue: body.venue_id }[f.reservation_type]));
   f.source = 'walk_in';
   if (!STAFF_PAYMENT_METHODS.includes(f.payment_method)) f.payment_method = 'cash';
   if (!['pending','pencil'].includes(f.initial_status)) f.initial_status = 'pending';

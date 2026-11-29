@@ -548,7 +548,8 @@ router.post('/book',
     }
 
     const isMulti    = ['room','cottage','venue'].includes(reservation_type);
-    const itemIds    = isMulti ? bookingItems.parseIdList(req.body.item_ids ?? req.body['item_ids[]']) : [];
+    // A page opened before the checklist existed posts one item_id: taken as a list of one.
+    const itemIds    = isMulti ? bookingItems.parseIdList(req.body.item_ids ?? req.body['item_ids[]'] ?? (first(req.body.item_id) || first(req.body.cottage_item_id) || first(req.body.venue_item_id))) : [];
     let   venueId    = !isMulti && item_id ? parseInt(item_id, 10) : null;
     const pkgId      = package_id ? parseInt(package_id, 10) : null;
     const guestCount = parseInt(num_guests, 10) || 1;
