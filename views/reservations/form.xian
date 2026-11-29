@@ -21,9 +21,10 @@
   const ticked = (row) => (old.item_ids || []).map(String).includes(String(row.id)) ? 'checked' : '';
   // One checklist row: code + name, capacity and rate (per night for rooms, per booking otherwise).
   const checkRow = (kind, row, label, rate) => ({ kind, row, label, rate });
+  const hasDay = (r) => r.day_rate !== null && r.day_rate !== undefined && r.day_rate !== '';
   const lists = [
     { kind: 'room', title: 'Rooms', help: 'Tick every room this guest is booking.',
-      rows: rooms.map(r => checkRow('room', r, r.room_number + ' – ' + r.name, formatPeso(r.price) + '/night')) },
+      rows: rooms.map(r => checkRow('room', r, r.room_number + ' – ' + r.name, formatPeso(r.price) + '/night' + (hasDay(r) ? ' · Day use ' + formatPeso(r.day_rate) : ''))) },
     { kind: 'cottage', title: 'Cottages', help: 'Tick every cottage this guest is booking.',
       rows: cottages.map(c => checkRow('cottage', c, c.name + ' #' + c.id, formatPeso(c.price) + ' per booking')) },
     { kind: 'venue', title: 'Venues', help: 'Tick every venue this guest is booking.',
@@ -81,7 +82,7 @@
     <!-- 2. Type and item -->
     <section class="form-block" aria-labelledby="fb2">
       <h2 id="fb2"><span class="fb-num" aria-hidden="true">2</span>What's being booked</h2>
-      <p class="fb-help">Prices are the live catalogue rates. Rooms are per night; cottages, venues and packages are a flat rate per booking.</p>
+      <p class="fb-help">Prices are the live catalogue rates. Rooms are per night (same-day day use: the day-use rate, or one night); cottages, venues and packages are a flat rate per booking.</p>
       <div class="row g-3">
         <div class="col-md-6">
           <label class="form-label required" for="reservationType">Reservation type</label>
@@ -107,7 +108,8 @@
               <% for (const it of list.rows) { %>
               <label class="ic-row">
                 <input type="checkbox" class="price-source" name="item_ids[]" value="<%= it.row.id %>" data-item
-                  data-name="<%= it.label %>" data-price="<%= it.row.price %>" data-cap="<%= it.row.capacity %>" <%= ticked(it.row) %> />
+                  data-name="<%= it.label %>" data-price="<%= it.row.price %>" data-cap="<%= it.row.capacity %>"
+                  <% if (it.kind === 'room') { %>data-day-rate="<%= hasDay(it.row) ? it.row.day_rate : '' %>"<% } %> <%= ticked(it.row) %> />
                 <span class="ic-main">
                   <span class="ic-name"><%= it.label %><%= statusNote(it.row) %></span>
                   <span class="ic-meta">Cap <%= it.row.capacity %> · <%= it.rate %></span>
@@ -145,7 +147,7 @@
     <!-- 3. Date and time (all types) -->
     <section class="form-block" aria-labelledby="fb3">
       <h2 id="fb3"><span class="fb-num" aria-hidden="true">3</span>Date &amp; time</h2>
-      <p class="fb-help" id="scheduleHint">Rooms need a check-out date after the check-in date. Cottages, venues and events can start and end on the same day.</p>
+      <p class="fb-help" id="scheduleHint">Any booking can start and end on the same day — for a room that is day use (a day tour): enter the time-in and time-out. Overnight rooms without times use the usual check-in and check-out times.</p>
       <div class="row g-3">
         <div class="col-6">
           <label class="form-label required" for="checkInDate">Check-in date</label>
@@ -318,7 +320,13 @@
 
   // What one ticked item costs for the chosen dates (the server prices it the same way).
   function itemPrice(it) {
-    if (resType.value === 'room') { var n = nights(); return n > 0 ? it.price * n : 0; }
+    if (resType.value === 'room') {
+      var n = nights();
+      if (n > 0) return it.price * n;
+      // Same day (day use): the day-use rate, or one night when none is set.
+      if (n === 0 && checkIn.value) return it.dayRate !== null ? it.dayRate : it.price;
+      return 0;
+    }
     return it.price;
   }
   // Rooms: nightly price × nights, per room. Cottages, venues and packages: flat price each.
@@ -384,8 +392,8 @@
   function checkSchedule() {
     var msg = '';
     if (checkIn.value && checkOut.value) {
-      if (resType.value === 'room' && checkOut.value <= checkIn.value) msg = 'Check-out must be after check-in for rooms.';
-      else if (checkOut.value < checkIn.value) msg = 'Check-out cannot be before check-in.';
+      if (checkOut.value < checkIn.value) msg = 'Check-out cannot be before check-in.';
+      else if (resType.value === 'room' && checkOut.value === checkIn.value && !(startTime.value && endTime.value)) msg = 'For a same-day (day use) room booking, enter the time-in and time-out.';
       else if (checkOut.value === checkIn.value && startTime.value && endTime.value && endTime.value <= startTime.value) msg = 'Time-out must be after time-in for a same-day booking.';
     }
     schedError.textContent = msg;
@@ -563,7 +571,8 @@
     $('sumCap').textContent = cap ? cap + ' guests' : '—';
     var a = $('checkInDate').value, b = $('checkOutDate').value;
     var t = [$('startTime').value, $('endTime').value].filter(Boolean).join('–');
-    $('sumDates').textContent = a ? fmt(a) + (b && b !== a ? ' – ' + fmt(b) : '') + (t ? ' · ' + t : '') : '—';
+    var dayUse = type === 'room' && a && b === a;
+    $('sumDates').textContent = a ? (dayUse ? 'Day use, ' : '') + fmt(a) + (b && b !== a ? ' – ' + fmt(b) : '') + (t ? ' · ' + t : '') : '—';
     var total = parseFloat($('totalAmount').value || 0), down = parseFloat($('downpaymentReq').value || 0), now = parseFloat($('paymentNow').value || 0);
     $('sumTotal').textContent = total ? peso(total) : '—';
     $('sumDown').textContent = down ? peso(down) : '—';

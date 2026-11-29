@@ -49,6 +49,7 @@ function client() {
     return { status: res.status, location: res.headers.get('location') || '', text };
   }
   return {
+    _cookie: cookieHeader,
     get: (p) => request('GET', p),
     post: (p, form) => request('POST', p, form),
     async login(email) { const r = await request('POST', '/auth/login', { email, password: PASSWORD }); if (r.status !== 302) throw new Error('login failed ' + email); },
@@ -77,7 +78,23 @@ function walkIn(extra, ids) {
   }, ids);
 }
 
+// Bookings left by an earlier run of this script (QA accounts only), so it can run again.
+async function cleanup() {
+  const ids = (await db.prepare(`SELECT r.id FROM reservations r JOIN customers c ON c.id = r.customer_id
+    LEFT JOIN users u ON u.id = c.user_id
+    WHERE (c.first_name = 'QA' AND c.last_name = 'Walkin') OR u.email LIKE 'qa-%@local.test'`).all()).map(r => r.id);
+  for (const id of ids) {
+    for (const t of ['reservation_status_history', 'reservation_items', 'payments', 'qr_codes', 'guests', 'check_ins', 'check_outs', 'refund_requests']) {
+      await db.prepare(`DELETE FROM ${t} WHERE reservation_id = ?`).run(id);
+    }
+    await db.prepare('DELETE FROM reservations WHERE id = ?').run(id);
+  }
+  await db.prepare('UPDATE rooms SET day_rate = NULL WHERE id = 11').run();
+  if (ids.length) console.log(`(removed ${ids.length} booking(s) from an earlier run)`);
+}
+
 async function main() {
+  await cleanup();
   const staff = client(); await staff.login('qa-admin@local.test');
   const guest = client(); await guest.login('qa-guest@local.test');
   const guest2 = client(); await guest2.login('qa-guest2@local.test');
@@ -184,7 +201,100 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-// Later changes add their checks here.
-async function extraChecks() {}
+// ═══ CHANGE 2: same-day (day-use) room bookings and the day-use rate ═══════════
+async function extraChecks({ staff, guest, payMethod }) {
+  const { findExpiredReservations } = require('../src/utils/reservationAvailability');
+  const resOf = (id) => db.prepare('SELECT * FROM reservations WHERE id = ?').get(id);
+  const guestRoom = (extra, ids) => form({ reservation_type: 'room', num_guests: '2', payment_method: payMethod, contact_phone: '09171234567', ...extra }, ids);
+
+  // Day-use rate saved through the room form (multipart, like the browser), and validated
+  const room11 = await db.prepare('SELECT r.*, rt.id AS rt FROM rooms r JOIN room_types rt ON rt.id = r.room_type_id WHERE r.id = 11').get();
+  const editRoom = async (dayRate) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries({ name: room11.name, description: room11.description || '', room_type_id: room11.room_type_id,
+      capacity: room11.capacity, price: room11.price, day_rate: dayRate, floor: room11.floor || '', status: room11.status })) fd.append(k, String(v));
+    return fetch(BASE + '/rooms/11/edit', { method: 'POST', body: fd, redirect: 'manual', headers: { Cookie: staff._cookie() } });
+  };
+  let r = await editRoom('-5');
+  check('room form: a negative day-use rate is refused', (await db.prepare('SELECT day_rate FROM rooms WHERE id = 11').get()).day_rate === null);
+  r = await editRoom('2500');
+  check('room form: day-use rate saved', (await db.prepare('SELECT day_rate FROM rooms WHERE id = 11').get()).day_rate === 2500, 'status ' + r.status);
+  r = await staff.get('/rooms/11/edit');
+  check('room form shows the day-use field', /name="day_rate"[^>]*value="2500/.test(r.text.replace(/\s+/g, ' ')) && /Leave blank to charge the nightly rate/.test(r.text));
+
+  // Walk-in day tour, MH-01 (room 7), 08:00–17:00
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'room', check_in_date: '2027-06-01', check_out_date: '2027-06-01', start_time: '08:00', end_time: '17:00', total_amount: '12000' }, [7]));
+  const tourId = idFrom(r.location, '/reservations/');
+  check('walk-in: same-day room booking 08:00–17:00 succeeds', !!tourId, r.status + ' ' + (r.text.match(/<li>([^<]+)<\/li>/) || [])[1]);
+
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'room', check_in_date: '2027-06-05', check_out_date: '2027-06-05', start_time: '17:00', end_time: '08:00', total_amount: '12000' }, [7]));
+  check('walk-in: same-day with time-out before time-in is refused', r.status === 200 && /Time-out must be after time-in/.test(r.text));
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'room', check_in_date: '2027-06-05', check_out_date: '2027-06-05', total_amount: '12000' }, [7]));
+  check('walk-in: same-day without times is refused', r.status === 200 && /enter the time-in and time-out/.test(r.text));
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'room', check_in_date: '2027-06-01', check_out_date: '2027-06-01', start_time: '16:00', end_time: '20:00', total_amount: '12000' }, [7]));
+  check('walk-in: overlapping day tour is refused', r.status === 200 && /already booked/.test(r.text));
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'room', check_in_date: '2027-06-01', check_out_date: '2027-06-02', total_amount: '12000' }, [7]));
+  check('walk-in: overnight arriving 14:00 the same day as a day tour is refused', r.status === 200 && /already booked/.test(r.text));
+
+  // Back-to-back: stay ends 12:00, the next starts 14:00 (room 8); a day tour 12:00–14:00 fits between
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'room', check_in_date: '2027-06-10', check_out_date: '2027-06-11', total_amount: '3000' }, [8]));
+  const a8 = idFrom(r.location, '/reservations/');
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'room', check_in_date: '2027-06-11', check_out_date: '2027-06-12', total_amount: '3000' }, [8]));
+  check('back-to-back stays (12:00 out → 14:00 in) are allowed', !!a8 && !!idFrom(r.location, '/reservations/'));
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'room', check_in_date: '2027-06-11', check_out_date: '2027-06-11', start_time: '12:00', end_time: '14:00', total_amount: '3000' }, [8]));
+  check('day tour 12:00–14:00 between two stays is allowed', !!idFrom(r.location, '/reservations/'));
+
+  // Guest day use: nightly rate when no day-use rate (MV-01), the day-use rate when set (MV-02)
+  r = await guest.post('/portal/book', guestRoom({ check_in_date: '2027-06-02', check_out_date: '2027-06-02', start_time: '08:00', end_time: '17:00' }, [10]));
+  const g10 = idFrom(r.location, '/portal/my-reservations/');
+  check('guest: same-day room booking 08:00–17:00 succeeds', !!g10, r.location);
+  check('guest: day use without a day-use rate costs one night', g10 && (await resOf(g10)).total_amount === 5000);
+  r = await guest.post('/portal/book', guestRoom({ check_in_date: '2027-06-02', check_out_date: '2027-06-02', start_time: '08:00', end_time: '17:00' }, [11]));
+  const g11 = idFrom(r.location, '/portal/my-reservations/');
+  check('guest: day use with a day-use rate costs the day-use rate', g11 && (await resOf(g11)).total_amount === 2500, g11 && String((await resOf(g11)).total_amount));
+  r = await guest.post('/portal/book', guestRoom({ check_in_date: '2027-06-02', check_out_date: '2027-06-03' }, [11]));
+  check('guest: overnight after the day tour (arriving 14:00) is refused', /\/portal\/book$/.test(r.location) && /already reserved/.test(await guest.flash(r.location)));
+  r = await guest.post('/portal/book', guestRoom({ check_in_date: '2027-06-04', check_out_date: '2027-06-04', start_time: '15:00', end_time: '09:00' }, [11]));
+  check('guest: same-day with time out before time in is refused', /\/portal\/book$/.test(r.location) && /Time out must be after time in/.test(await guest.flash(r.location)));
+  r = await guest.post('/portal/book', guestRoom({ check_in_date: '2027-06-04', check_out_date: '2027-06-04' }, [11]));
+  check('guest: same-day without times is refused', /\/portal\/book$/.test(r.location) && /choose your time in and time out/.test(await guest.flash(r.location)));
+  r = await guest.post('/portal/book', guestRoom({ check_in_date: '2027-06-20', check_out_date: '2027-06-22' }, [11]));
+  const g11n = idFrom(r.location, '/portal/my-reservations/');
+  check('guest: overnight ignores the day-use rate (2 nights × nightly)', g11n && (await resOf(g11n)).total_amount === 10000);
+
+  // Availability for the checklist sees the day tour
+  r = await guest.get('/portal/book/availability?type=room&check_in_date=2027-06-02&check_out_date=2027-06-03');
+  check('availability: overnight arriving the day of a day tour shows the room as booked', JSON.parse(r.text).booked.includes(10), r.text);
+  r = await guest.get('/portal/book/availability?type=room&check_in_date=2027-06-02&check_out_date=2027-06-02&start_time=17:00&end_time=20:00');
+  check('availability: a later day tour the same day is free', !JSON.parse(r.text).booked.includes(10), r.text);
+
+  // Reschedule a same-day booking on /reservations/:id
+  r = await staff.post(`/reservations/${tourId}/reschedule`, { check_in_date: '2027-06-03', check_out_date: '2027-06-03', start_time: '09:00', end_time: '15:00' });
+  const moved = await resOf(tourId);
+  check('reschedule: same-day booking moves to a new day and hours', String(moved.check_in_date).slice(0, 10) === '2027-06-03' && String(moved.start_time).slice(0, 5) === '09:00', await staff.flash(r.location));
+  r = await staff.post(`/reservations/${tourId}/reschedule`, { check_in_date: '2027-06-03', check_out_date: '2027-06-03', start_time: '15:00', end_time: '09:00' });
+  check('reschedule: same-day with time-out before time-in is refused', /Time-out must be after time-in/.test(await staff.flash(r.location)));
+  r = await staff.get(`/reservations/${tourId}`);
+  check('staff page shows "Day use"', /<dt>Day use<\/dt>/.test(r.text));
+  r = await guest.get(`/portal/my-reservations/${g11}`);
+  check('guest page shows "Day use"', /<dt>Day use<\/dt>/.test(r.text));
+  r = await guest.get('/portal/my-reservations');
+  check('guest list shows "Day use" instead of 0 nights', /Day use/.test(r.text) && !/\b0 nights\b/.test(r.text));
+
+  // Reconciler: completes the day tour after its end time (15:00 resort time), not at midnight
+  const at = (resortIso) => new Date(Date.parse(resortIso + ':00+08:00'));
+  const has = async (iso) => (await findExpiredReservations(db, at(iso))).some(x => x.id === tourId);
+  check('reconciler: not completed at midnight of the day', !(await has('2027-06-03T00:30')));
+  check('reconciler: not completed during the day tour', !(await has('2027-06-03T14:59')));
+  check('reconciler: completed after the end time', await has('2027-06-03T15:01'));
+
+  // /stay room page and portal cards show both prices
+  r = await guest.get('/stay/room/11');
+  check('/stay room page shows "Day use ₱X · Overnight ₱Y"', /Day use ₱2,500 · Overnight ₱5,000/.test(r.text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')));
+  r = await guest.get('/portal/rooms');
+  check('portal room card shows the day-use rate', /Day use\s*<\/span>\s*<strong>₱2,500/.test(r.text));
+
+  if (typeof venueChecks === 'function') await venueChecks({ staff, guest });
+}
 
 main().catch(e => { console.error(e); process.exit(1); });

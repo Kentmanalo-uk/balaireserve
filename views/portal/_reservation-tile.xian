@@ -16,8 +16,14 @@
   let _when, _sub = '';
   if (_r.reservation_type === 'room' && _r.check_in_date) {
     const n = _r.check_out_date ? Math.round((new Date(_r.check_out_date) - new Date(_r.check_in_date)) / 864e5) : 0;
-    _when = formatDate(_r.check_in_date, 'ddd, MMM D') + ' – ' + formatDate(_r.check_out_date, 'ddd, MMM D, YYYY');
-    _sub = n > 0 ? n + ' night' + (n === 1 ? '' : 's') : '';
+    if (n <= 0) {
+      // Same day: a day-use (day tour) room booking.
+      _when = formatDate(_r.check_in_date, 'ddd, MMM D, YYYY');
+      _sub = 'Day use' + (_r.start_time ? ', ' + _t12(_r.start_time) + (_r.end_time ? ' – ' + _t12(_r.end_time) : '') : '');
+    } else {
+      _when = formatDate(_r.check_in_date, 'ddd, MMM D') + ' – ' + formatDate(_r.check_out_date, 'ddd, MMM D, YYYY');
+      _sub = n + ' night' + (n === 1 ? '' : 's');
+    }
   } else {
     const d = _r.check_in_date || _r.event_date;
     _when = d ? formatDate(d, 'ddd, MMM D, YYYY') : 'Date to be confirmed';

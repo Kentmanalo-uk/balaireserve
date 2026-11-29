@@ -153,6 +153,8 @@ function isLocalCopy() {
 const COLUMNS = [
   // Event packages can have photos (managed on /packages).
   { table: 'event_packages', column: 'images', ddl: 'ALTER TABLE event_packages ADD COLUMN images TEXT NULL AFTER inclusions' },
+  // Same-day (day use) room price; NULL charges one night (src/utils/bookingItems.js linePrice).
+  { table: 'rooms', column: 'day_rate', ddl: 'ALTER TABLE rooms ADD COLUMN day_rate DECIMAL(10,2) NULL AFTER price' },
   // 0 = stays on the website, but only the resort can reserve it (src/utils/listingControls.js).
   ...['rooms', 'cottages', 'venues', 'event_packages'].map(table => ({
     table, column: 'guest_booking', ddl: `ALTER TABLE ${table} ADD COLUMN guest_booking TINYINT NOT NULL DEFAULT 1`,

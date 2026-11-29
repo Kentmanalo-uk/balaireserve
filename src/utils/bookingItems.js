@@ -47,6 +47,19 @@ async function lockItems(itemType, ids) {
   await db.prepare(`SELECT id FROM ${table} WHERE id IN (${sorted.map(() => '?').join(',')}) ORDER BY id FOR UPDATE`).all(...sorted);
 }
 
+// The resort's usual check-in / check-out times (Settings), used when a room booking has no times.
+async function settingTimes() {
+  const rows = await db.prepare("SELECT `key`, value FROM settings WHERE `key` IN ('check_in_time','check_out_time')").all();
+  const s = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  const hm = v => { const m = /^(\d{1,2}):(\d{2})/.exec(String(v || '')); return m ? m[1].padStart(2, '0') + ':' + m[2] : ''; };
+  return { checkIn: hm(s.check_in_time) || '14:00', checkOut: hm(s.check_out_time) || '12:00' };
+}
+
+// A room booked for part of one day: check-out on the check-in date.
+function isDayUse(schedule) {
+  return !!schedule.check_in_date && String(schedule.check_out_date || '').slice(0, 10) === String(schedule.check_in_date).slice(0, 10);
+}
+
 function nightsBetween(checkIn, checkOut) {
   if (!checkIn || !checkOut) return 0;
   return Math.round((Date.parse(String(checkOut).slice(0, 10)) - Date.parse(String(checkIn).slice(0, 10))) / 86400000);
@@ -54,13 +67,16 @@ function nightsBetween(checkIn, checkOut) {
 
 /**
  * What one item costs for this schedule.
- *   room:    nightly price × nights (at least one night)
+ *   room:    nightly price × nights; same day (day use): the day-use rate, or one night when it is not set
  *   cottage: its flat rate (the hours never change the price)
  *   venue:   its flat rate
  */
 function linePrice(itemType, row, schedule) {
   const price = Number(row.price) || 0;
-  if (itemType === 'room') return price * Math.max(nightsBetween(schedule.check_in_date, schedule.check_out_date), 1);
+  if (itemType === 'room') {
+    if (isDayUse(schedule)) return row.day_rate !== null && row.day_rate !== undefined && row.day_rate !== '' ? Number(row.day_rate) || 0 : price;
+    return price * Math.max(nightsBetween(schedule.check_in_date, schedule.check_out_date), 1);
+  }
   if (itemType === 'cottage') return calculateCottageTotal(price);
   return price;
 }
@@ -81,15 +97,25 @@ function bookingWindow(row) {
   return { start: `${startDate} ${startTime}`, end: `${endDate} ${endTime}` };
 }
 
-function schedulesOverlap(itemType, existing, requested) {
+/**
+ * [start, end) of a room booking as 'YYYY-MM-DD HH:MM': the check-in date + time-in and the check-out
+ * date + time-out, or the Settings check-in / check-out times when the booking has none (older rows).
+ * So a day tour 08:00–17:00 overlaps a guest arriving at 14:00 the same day, while a stay ending at
+ * 12:00 and the next starting at 14:00 do not.
+ */
+function roomWindow(row, times) {
+  const ci = String(row.check_in_date || '').slice(0, 10);
+  const co = String(row.check_out_date || '').slice(0, 10);
+  if (!ci || !co) return null;
+  const t = (v) => (/^\d{1,2}:\d{2}/.test(String(v || '')) ? String(v).slice(0, 5).padStart(5, '0') : '');
+  return { start: `${ci} ${t(row.start_time) || times.checkIn}`, end: `${co} ${t(row.end_time) || times.checkOut}` };
+}
+
+function schedulesOverlap(itemType, existing, requested, times = { checkIn: '14:00', checkOut: '12:00' }) {
   if (itemType === 'room') {
-    // Nightly: a check-out day can be the next guest's check-in day.
-    return Boolean(
-      existing.check_in_date && existing.check_out_date &&
-      requested.check_in_date && requested.check_out_date &&
-      String(existing.check_in_date).slice(0, 10) < String(requested.check_out_date).slice(0, 10) &&
-      String(existing.check_out_date).slice(0, 10) > String(requested.check_in_date).slice(0, 10)
-    );
+    const a = roomWindow(existing, times);
+    const b = roomWindow(requested, times);
+    return Boolean(a && b && a.start < b.end && a.end > b.start);
   }
   const a = bookingWindow(existing);
   const b = bookingWindow(requested);
@@ -122,7 +148,8 @@ async function activeHolds(itemType, itemIds, excludeReservationId) {
  */
 async function findBookingConflict(itemType, itemId, requested, excludeReservationId = 0) {
   const rows = await activeHolds(itemType, [Number(itemId)], excludeReservationId);
-  return rows.find(row => schedulesOverlap(itemType, row, requested)) || null;
+  const times = itemType === 'room' ? await settingTimes() : undefined;
+  return rows.find(row => schedulesOverlap(itemType, row, requested, times)) || null;
 }
 
 /**
@@ -132,10 +159,11 @@ async function findBookingConflict(itemType, itemId, requested, excludeReservati
 async function findConflicts(itemType, rows, schedule, excludeReservationId = 0) {
   if (!rows.length) return [];
   const holds = await activeHolds(itemType, rows.map(r => Number(r.id)), excludeReservationId);
+  const times = itemType === 'room' ? await settingTimes() : undefined;
   const out = [];
   for (const row of rows) {
     const requested = { ...schedule, whole_day: isUmbrellaTable(itemType, row) };
-    const conflict = holds.find(h => Number(h.item_id) === Number(row.id) && schedulesOverlap(itemType, h, requested));
+    const conflict = holds.find(h => Number(h.item_id) === Number(row.id) && schedulesOverlap(itemType, h, requested, times));
     if (conflict) out.push({ row, conflict });
   }
   return out;
@@ -154,15 +182,20 @@ function conflictMessage(itemType, conflicts) {
  */
 async function bookedItemIds(itemType, schedule, excludeReservationId = 0) {
   if (!RESOURCE_TABLES[itemType] || !(schedule.check_in_date || schedule.event_date)) return [];
+  // A same-day room schedule without hours yet: show what is booked at any time that day.
+  if (itemType === 'room' && isDayUse(schedule) && !(schedule.start_time && schedule.end_time)) {
+    schedule = { ...schedule, start_time: '00:00', end_time: '23:59' };
+  }
   const holds = await activeHolds(itemType, null, excludeReservationId);
   if (!holds.length) return [];
   const names = itemType === 'cottage'
     ? new Map((await db.prepare('SELECT id, name FROM cottages').all()).map(r => [Number(r.id), r]))
     : new Map();
+  const times = itemType === 'room' ? await settingTimes() : undefined;
   const booked = new Set();
   for (const h of holds) {
     const requested = { ...schedule, whole_day: isUmbrellaTable(itemType, names.get(Number(h.item_id))) };
-    if (schedulesOverlap(itemType, h, requested)) booked.add(Number(h.item_id));
+    if (schedulesOverlap(itemType, h, requested, times)) booked.add(Number(h.item_id));
   }
   return [...booked];
 }
@@ -195,8 +228,11 @@ module.exports = {
   parseIdList,
   loadItems,
   lockItems,
+  settingTimes,
+  isDayUse,
   nightsBetween,
   linePrice,
+  roomWindow,
   itemLabel,
   bookingWindow,
   schedulesOverlap,

@@ -24,7 +24,8 @@
 
   const startDate = reservation.check_in_date || reservation.event_date;
   const endDate   = reservation.check_out_date || reservation.event_date;
-  const stayText  = (startDate ? formatDate(startDate, 'ddd, MMM D, YYYY') : '—')
+  const isDayUse  = reservation.reservation_type === 'room' && startDate && String(endDate || '').slice(0, 10) === String(startDate).slice(0, 10);
+  const stayText  = (isDayUse ? 'Day use, ' : '') + (startDate ? formatDate(startDate, 'ddd, MMM D, YYYY') : '—')
     + (endDate && String(endDate) !== String(startDate) ? ' – ' + formatDate(endDate, 'ddd, MMM D, YYYY') : '');
   const timeText  = [reservation.start_time, reservation.end_time].filter(Boolean).join(' – ');
 
@@ -100,7 +101,9 @@
     <header><h2 id="stayTitle">Booking facts</h2></header>
     <div class="ws-body">
       <dl class="facts">
-        <% if (reservation.check_in_date) { %>
+        <% if (reservation.reservation_type === 'room' && reservation.check_in_date && String(reservation.check_out_date || '').slice(0, 10) === String(reservation.check_in_date).slice(0, 10)) { %>
+        <div><dt>Day use</dt><dd><%= formatDate(reservation.check_in_date, 'ddd, MMM D, YYYY') %><span class="cell-sub"><%= reservation.start_time || '—' %> – <%= reservation.end_time || '—' %></span></dd></div>
+        <% } else if (reservation.check_in_date) { %>
         <div><dt>Check-in</dt><dd><%= formatDate(reservation.check_in_date, 'ddd, MMM D, YYYY') %><% if (reservation.start_time) { %><span class="cell-sub"><%= reservation.start_time %></span><% } %></dd></div>
         <div><dt>Check-out</dt><dd><%= reservation.check_out_date ? formatDate(reservation.check_out_date, 'ddd, MMM D, YYYY') : 'Same day' %><% if (reservation.end_time) { %><span class="cell-sub"><%= reservation.end_time %></span><% } %></dd></div>
         <% } else if (reservation.event_date) { %>

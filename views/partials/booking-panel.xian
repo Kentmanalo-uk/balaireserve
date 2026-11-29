@@ -17,6 +17,7 @@
   const _addons = _isPkg ? (item.addonItems || []) : [];
   const _flat   = Number(item.price) || 0;
   const _down   = Math.ceil(_flat * _dp / 100);
+  const _day    = _isRoom && item.day_rate !== null && item.day_rate !== undefined && item.day_rate !== '' ? Number(item.day_rate) : null;
 %>
 <div class="bp" id="book" role="region" aria-label="Dates and price for the <%= item.name %>" data-sheet>
   <div class="bp-sheet-head">
@@ -24,8 +25,12 @@
     <button type="button" class="bp-close" data-sheet-close aria-label="Close booking summary"><i class="fas fa-times" aria-hidden="true"></i></button>
   </div>
 
+  <% if (_day !== null) { %>
+  <p class="bp-price" id="bpTitle"><span>Day use</span> <strong><%= formatPrice(_day) %></strong> <span>·</span> <span>Overnight</span> <strong><%= formatPrice(item.price) %></strong> <span><%= _unit %></span></p>
+  <% } else { %>
   <p class="bp-price" id="bpTitle"><strong><%= formatPrice(item.price) %></strong> <span><%= _unit %></span></p>
-  <p class="bp-rate-note"><%= _isRoom ? 'Priced per night: your total is the nightly rate × nights.' : (_isPkg ? 'One price for the event, including the items listed. Add-ons are extra.' : 'One flat rate for the booking, whatever hours you choose.') %></p>
+  <% } %>
+  <p class="bp-rate-note"><%= _isRoom ? (_day !== null ? 'Overnight: the nightly rate × nights. Same day (day use): the day-use rate.' : 'Priced per night: your total is the nightly rate × nights. A same-day (day use) booking costs one night.') : (_isPkg ? 'One price for the event, including the items listed. Add-ons are extra.' : 'One flat rate for the booking, whatever hours you choose.') %></p>
 
   <% if (!bookable) { %>
   <div class="bp-closed" role="status">
@@ -37,6 +42,9 @@
     data-booking-panel
     data-kind="<%= _isPkg ? 'event' : kind %>"
     data-price="<%= item.price %>"
+    data-day-rate="<%= _day === null ? '' : _day %>"
+    data-check-in="<%= String(site.check_in_time || '14:00').slice(0, 5) %>"
+    data-check-out="<%= String(site.check_out_time || '12:00').slice(0, 5) %>"
     data-dp="<%= _dp %>"
     data-cap="<%= item.capacity || 0 %>"
     data-name="<%= item.name %>"
@@ -81,7 +89,7 @@
         <p class="bp-help" id="bpGuestsHelp"><%= item.capacity ? 'The ' + item.name + ' fits up to ' + item.capacity + ' guests.' : 'Tell us how many are coming.' %></p>
       </div>
     </fieldset>
-    <p class="bp-help" id="bpDatesHelp"><% if (_isRoom) { %>Check-in <%= fmtTime(site.check_in_time || '14:00') %> · check-out <%= fmtTime(site.check_out_time || '12:00') %>.<% } else if (_isPkg) { %>Choose the hours of your event; the package price stays the same.<% } else { %>Pick the hours you need; the rate stays the same.<% } %></p>
+    <p class="bp-help" id="bpDatesHelp"><% if (_isRoom) { %>Check-in <%= fmtTime(site.check_in_time || '14:00') %> · check-out <%= fmtTime(site.check_out_time || '12:00') %>. For day use, pick the same date twice; you choose your hours on the next page.<% } else if (_isPkg) { %>Choose the hours of your event; the package price stays the same.<% } else { %>Pick the hours you need; the rate stays the same.<% } %></p>
 
     <div class="bp-cal" data-datepicker data-dp-start="<%= _isRoom ? '#bpCheckin' : '#bpDate' %>" <% if (_isRoom) { %>data-dp-end="#bpCheckout" data-dp-nightly<% } %> data-dp-months="1"></div>
 

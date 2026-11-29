@@ -15,6 +15,7 @@ const db      = require('../../../config/database');
 const { withExistingPhotos, photosFirst, uniqueCatalogRows } = require('../../../utils/catalog');
 const { publicSettings } = require('../../../utils/publicSettings');
 const { attachPlaces } = require('../../../utils/eventPackages');
+const { settingTimes } = require('../../../utils/bookingItems');
 
 const router = express.Router();
 
@@ -46,10 +47,12 @@ const hhmm = (t) => (/^\d{1,2}:\d{2}/.test(String(t || '')) ? String(t).slice(0,
 
 /**
  * Upcoming periods other bookings hold for one item, oldest first.
- * Rooms block nights [check-in, check-out); cottages and the hall block a
- * date (or date range) and time window — no times means the whole day.
+ * Rooms block from check-in date + time-in to check-out date + time-out (from / to; the
+ * Settings times when a booking has none), so a same-day (day use) booking shows too.
+ * Cottages and the hall block a date (or date range) and time window — no times means the whole day.
  */
 async function blockedPeriods(kind, itemId) {
+  const times = kind === 'room' ? await settingTimes() : null;
   const rows = await db.prepare(`
     SELECT r.check_in_date, r.check_out_date, r.event_date, r.start_time, r.end_time
     FROM reservation_items ri
@@ -64,8 +67,8 @@ async function blockedPeriods(kind, itemId) {
     if (kind === 'room') {
       const start = String(r.check_in_date || '').slice(0, 10);
       const end   = String(r.check_out_date || '').slice(0, 10);
-      if (!start || !end || end <= today) continue;
-      out.push({ start, end });
+      if (!start || !end || end < today || (end === today && start !== end)) continue;
+      out.push({ start, end, from: hhmm(r.start_time) || times.checkIn, to: hhmm(r.end_time) || times.checkOut });
     } else {
       const start = String((kind === 'venue' ? (r.event_date || r.check_in_date) : (r.check_in_date || r.event_date)) || '').slice(0, 10);
       if (!start) continue;

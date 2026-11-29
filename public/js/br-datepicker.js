@@ -50,6 +50,7 @@
     this.b = o.end || null;
     this.range = !!this.b;
     this.nightly = !!o.nightly;
+    this.sameDay = !!o.sameDay;   // rooms: picking the check-in day again = a same-day (day use) stay
     this.blocked = Array.isArray(o.blocked) ? o.blocked : [];
     var today = localToday();
     this.min = o.min && o.min > today ? o.min : today;
@@ -238,6 +239,7 @@
     var a = this.a.value, b = this.b ? this.b.value : '';
     if (this.range) {
       if (a && b && b > a) { var n = nightsBetween(a, b); return shortDate(a) + ' – ' + shortDate(b, true) + ' · ' + n + ' night' + (n === 1 ? '' : 's'); }
+      if (a && b && b === a) return shortDate(a, true) + ' · day use (same day)';
       if (a) return 'Check-in ' + shortDate(a) + ' · now choose check-out';
       return 'Choose your check-in date';
     }
@@ -280,12 +282,16 @@
         this.prev = null;
         var n = nightsBetween(a, d);
         this.say(shortDate(a) + ' – ' + shortDate(d, true) + ': ' + n + ' night' + (n === 1 ? '' : 's') + '.');
+      } else if (this.sameDay && this.phaseEnd() && d === a) {
+        this.write(this.b, d);
+        this.prev = null;
+        this.say(shortDate(d, true) + ': day use (same day). Choose your time in and time out.');
       } else {
         if (this.bookedNight(d)) { this.say('The night of ' + shortDate(d) + ' is booked. Choose another check-in date.', true); return; }
         if (!this.phaseEnd()) this.prev = { a: this.a.value, b: this.b.value };
         this.write(this.b, '');
         this.write(this.a, d);
-        this.say('Check-in ' + shortDate(d) + '. Now choose your check-out date.');
+        this.say('Check-in ' + shortDate(d) + '. Now choose your check-out date' + (this.sameDay ? ' (the same day again for day use).' : '.'));
       }
     } else {
       var info = this.dayInfo(d);

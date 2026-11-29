@@ -318,7 +318,8 @@
     checkOutField.min = today;
 
     checkInField.addEventListener('change', () => {
-      if (checkOutField.value && checkOutField.value <= checkInField.value) {
+      // Same-day check-out stays as chosen (day-use room bookings); only an earlier one moves.
+      if (checkOutField.value && checkOutField.value < checkInField.value) {
         const next = new Date(checkInField.value);
         next.setDate(next.getDate() + 1);
         checkOutField.value = next.toISOString().slice(0, 10);

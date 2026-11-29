@@ -64,9 +64,9 @@ function peso(amount) {
 }
 
 /**
- * Validate a reservation schedule. Rooms need check-out after check-in; cottages,
- * venues and events may start and end on the same day, in which case the
- * time-out must be after the time-in. Returns a list of { msg } errors.
+ * Validate a reservation schedule. Every type may start and end on the same day,
+ * in which case the time-out must be after the time-in (rooms: a day-use booking,
+ * which needs both times). Returns a list of { msg } errors.
  */
 function validateSchedule(type, s) {
   const errors = [];
@@ -79,7 +79,12 @@ function validateSchedule(type, s) {
   if (errors.length) return errors;
 
   if (type === 'room') {
-    if (s.check_out_date <= s.check_in_date) errors.push({ msg: 'Check-out date must be after the check-in date for rooms.' });
+    // Overnight: check-out after check-in. Same day (day use / day tour): both times, time-out after time-in.
+    if (s.check_out_date < s.check_in_date) errors.push({ msg: 'Check-out date cannot be before the check-in date.' });
+    else if (s.check_out_date === s.check_in_date) {
+      if (!s.start_time || !s.end_time) errors.push({ msg: 'For a same-day (day use) room booking, enter the time-in and time-out.' });
+      else if (s.end_time <= s.start_time) errors.push({ msg: 'Time-out must be after time-in for a same-day booking.' });
+    }
   } else if (s.check_out_date < s.check_in_date) {
     errors.push({ msg: 'Check-out date cannot be before the check-in date.' });
   } else if (s.check_out_date === s.check_in_date && s.start_time && s.end_time && s.end_time <= s.start_time) {
@@ -773,6 +778,10 @@ function describeSchedule(r) {
   const end   = r.check_out_date || start;
   if (!start) return 'no date';
   const part = (date, time) => formatDate(date) + (time ? ' ' + String(time).slice(0, 5) : '');
+  // Same day: "Dec 5, 2026, 08:00–17:00" (a day-use room booking, a cottage, an event).
+  if (String(end).slice(0, 10) === String(start).slice(0, 10) && r.start_time && r.end_time) {
+    return `${formatDate(start)}, ${String(r.start_time).slice(0, 5)}–${String(r.end_time).slice(0, 5)}`;
+  }
   return `${part(start, r.start_time)} to ${part(end, r.end_time)}`;
 }
 

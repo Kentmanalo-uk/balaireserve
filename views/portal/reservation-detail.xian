@@ -32,6 +32,8 @@
   const nightsCount = (reservation.reservation_type === 'room' && reservation.check_in_date && reservation.check_out_date) ? Math.round((new Date(reservation.check_out_date) - new Date(reservation.check_in_date)) / 864e5) : 0;
   const stayDate = reservation.check_in_date || reservation.event_date;
   const isRoom = reservation.reservation_type === 'room' && reservation.check_in_date;
+  // A room booked for part of one day (day use / day tour): check-out on the check-in date.
+  const isDayUse = isRoom && String(reservation.check_out_date || '').slice(0, 10) === String(reservation.check_in_date).slice(0, 10);
   const terminal = ['cancelled', 'rejected', 'no_show'].includes(st);
 
   // ── Payment records, labelled for the guest ──
@@ -162,9 +164,11 @@
       <p class="booking-line"><span>Booking</span><span class="booking-ref res-ref"><%= ref %></span><span><%= typeLabel %> · <%= reservation.num_guests %> guest<%= Number(reservation.num_guests) === 1 ? '' : 's' %></span></p>
       <h1 class="pt-title rd-title"><%= itemNames %></h1>
       <dl class="trip-dates">
-        <% if (isRoom) { %>
-        <div><dt>Check-in</dt><dd><%= formatDate(reservation.check_in_date, 'ddd, MMM D, YYYY') %></dd><dd class="trip-dates-sub">from <%= t12(rc.checkIn || '14:00') %></dd></div>
-        <div><dt>Check-out</dt><dd><%= formatDate(reservation.check_out_date, 'ddd, MMM D, YYYY') %></dd><dd class="trip-dates-sub">by <%= t12(rc.checkOut || '12:00') %><% if (nightsCount > 0) { %> · <%= nightsCount %> night<%= nightsCount === 1 ? '' : 's' %><% } %></dd></div>
+        <% if (isDayUse) { %>
+        <div><dt>Day use</dt><dd><%= formatDate(reservation.check_in_date, 'ddd, MMM D, YYYY') %></dd><dd class="trip-dates-sub"><%= t12(reservation.start_time || rc.checkIn || '14:00') %> – <%= t12(reservation.end_time || rc.checkOut || '12:00') %></dd></div>
+        <% } else if (isRoom) { %>
+        <div><dt>Check-in</dt><dd><%= formatDate(reservation.check_in_date, 'ddd, MMM D, YYYY') %></dd><dd class="trip-dates-sub">from <%= t12(reservation.start_time || rc.checkIn || '14:00') %></dd></div>
+        <div><dt>Check-out</dt><dd><%= formatDate(reservation.check_out_date, 'ddd, MMM D, YYYY') %></dd><dd class="trip-dates-sub">by <%= t12(reservation.end_time || rc.checkOut || '12:00') %><% if (nightsCount > 0) { %> · <%= nightsCount %> night<%= nightsCount === 1 ? '' : 's' %><% } %></dd></div>
         <% } else { %>
         <div><dt>Date</dt><dd><%= stayDate ? formatDate(stayDate, 'ddd, MMM D, YYYY') : 'To be confirmed' %></dd></div>
         <% if (reservation.start_time) { %><div><dt>Time</dt><dd><%= t12(reservation.start_time) %><%= reservation.end_time ? ' – ' + t12(reservation.end_time) : '' %></dd></div><% } %>

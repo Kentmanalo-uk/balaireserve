@@ -220,3 +220,23 @@ test('same-day and multi-day venue/cottage bookings complete only after their la
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('a same-day (day use) room booking completes after its time-out, not at midnight', async () => {
+  const { db, directory } = createTestDatabase();
+  try {
+    const { findExpiredReservations } = require('../src/utils/reservationAvailability');
+    db.prepare(`INSERT INTO reservations (booking_ref, reservation_type, check_in_date, check_out_date, start_time, end_time, status, payment_status) VALUES
+      ('ROOM-DAYTOUR', 'room', '2027-06-03', '2027-06-03', '09:00', '15:00', 'checked_in', 'fully_paid'),
+      ('ROOM-OVERNIGHT', 'room', '2027-06-02', '2027-06-03', '14:00', '12:00', 'checked_in', 'fully_paid')
+    `).run();
+    // Resort time is UTC+8.
+    const at = (resort) => new Date(Date.parse(resort + ':00+08:00'));
+    const ids = async (resort) => (await findExpiredReservations(asAppDatabase(db), at(resort))).map(r => r.booking_ref).sort();
+    assert.deepEqual(await ids('2027-06-03T00:30'), []);
+    assert.deepEqual(await ids('2027-06-03T14:59'), ['ROOM-OVERNIGHT']);   // overnight rooms: from the check-out date, as before
+    assert.deepEqual(await ids('2027-06-03T15:00'), ['ROOM-DAYTOUR', 'ROOM-OVERNIGHT']);
+  } finally {
+    db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

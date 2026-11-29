@@ -175,7 +175,7 @@
         var co = heroCheckout ? heroCheckout.value : '';
         if (ci && !co) return fail(heroCheckout, 'Add a check-out date, or clear the check-in date to see every room.');
         if (co && !ci) return fail(heroCheckin, 'Add a check-in date.');
-        if (ci && co && co <= ci) return fail(heroCheckout, 'Check-out must be at least one night after check-in.');
+        if (ci && co && co < ci) return fail(heroCheckout, 'Check-out can’t be before check-in.');
         if (ci) { params.set('checkin', ci); params.set('checkout', co); }
         url = '/portal/rooms';
       } else {

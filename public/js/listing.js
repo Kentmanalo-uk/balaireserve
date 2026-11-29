@@ -264,6 +264,9 @@
   document.querySelectorAll('[data-booking-panel]').forEach(function (form) {
     var kind  = form.getAttribute('data-kind');
     var rate  = parseFloat(form.getAttribute('data-price')) || 0;
+    // Rooms: a same-day (day use) booking costs the day-use rate, or one night when none is set.
+    var dayRate = form.getAttribute('data-day-rate') === null || form.getAttribute('data-day-rate') === '' ? null : (parseFloat(form.getAttribute('data-day-rate')) || 0);
+    var defIn = form.getAttribute('data-check-in') || '14:00', defOut = form.getAttribute('data-check-out') || '12:00';
     var dp    = parseFloat(form.getAttribute('data-dp')) || 50;
     var cap   = parseInt(form.getAttribute('data-cap'), 10) || 0;
     var name  = form.getAttribute('data-name') || 'This place';
@@ -286,8 +289,11 @@
 
     function conflict() {
       if (isRoom) {
-        if (!ci.value || !co.value || co.value <= ci.value) return null;
-        return blocked.filter(function (b) { return b.start < co.value && b.end > ci.value; })[0] || null;
+        if (!ci.value || !co.value || co.value < ci.value) return null;
+        // Date + time on both sides (same rule as the server). A same-day choice here has no hours yet: the whole day.
+        var day = co.value === ci.value;
+        var rs = ci.value + ' ' + (day ? '00:00' : defIn), re = co.value + ' ' + (day ? '23:59' : defOut);
+        return blocked.filter(function (b) { return (b.start + ' ' + (b.from || defIn)) < re && (b.end + ' ' + (b.to || defOut)) > rs; })[0] || null;
       }
       if (!dt.value) return null;
       var s = dt.value + ' ' + (st && st.value ? st.value : '00:00');
@@ -298,7 +304,7 @@
       })[0] || null;
     }
     function describe(b) {
-      if (isRoom) return nice(b.start) + ' – ' + nice(b.end, true);
+      if (isRoom) return b.end === b.start ? nice(b.start, true) + (b.from && b.to ? ', ' + time12(b.from) + ' – ' + time12(b.to) : '') : nice(b.start) + ' – ' + nice(b.end, true);
       var d = b.end > b.start ? nice(b.start) + ' – ' + nice(b.end, true) : nice(b.start, true);
       return d + (b.from && b.to ? ', ' + time12(b.from) + ' – ' + time12(b.to) : ' (whole day)');
     }
@@ -306,7 +312,7 @@
     function problem(final) {
       if (isRoom) {
         if (ci.value && ci.value < today) return { field: ci, msg: 'Please select ' + nice(today, true).replace(/^\w+, /, '') + ' onward.' };
-        if (co.value && ci.value && co.value <= ci.value) return { field: co, msg: 'Check-out must be at least one night after check-in.' };
+        if (co.value && ci.value && co.value < ci.value) return { field: co, msg: 'Check-out can’t be before check-in.' };
         if (final && (!ci.value || !co.value)) return { field: ci.value ? co : ci, msg: 'Choose your check-in and check-out dates.' };
       } else {
         if (dt.value && dt.value < today) return { field: dt, msg: 'Please select ' + nice(today, true).replace(/^\w+, /, '') + ' onward.' };
@@ -339,6 +345,10 @@
           total = rate * n;
           label = price(rate) + ' × ' + n + ' night' + (n === 1 ? '' : 's');
           line = peso(total);
+        } else if (ci.value && co.value === ci.value) {
+          total = dayRate !== null ? dayRate : rate;
+          label = 'Day use, ' + nice(ci.value) + (dayRate !== null ? '' : ' (one night’s rate)');
+          line = peso(total);
         } else { label = 'Add your dates to see the total'; }
       } else {
         // Same rule as the server: flat rate (+ each chosen package add-on).
@@ -362,7 +372,7 @@
         out.total.textContent = peso(total);
         out.down.textContent = peso(down);
         out.bal.textContent = peso(total - down);
-        if (barSub) barSub.textContent = isRoom ? price(total) + ' for ' + nights(ci.value, co.value) + ' night' + (nights(ci.value, co.value) === 1 ? '' : 's')
+        if (barSub) barSub.textContent = isRoom ? price(total) + (co.value === ci.value ? ' for day use' : ' for ' + nights(ci.value, co.value) + ' night' + (nights(ci.value, co.value) === 1 ? '' : 's'))
           : (total > rate ? 'Total ' + peso(total) + ' · ' : '') + dp + '% down: ' + peso(down);
       }
       return p;
@@ -370,9 +380,8 @@
     if (ci && co) {
       ci.addEventListener('change', function () {
         if (ci.value) {
-          var d = new Date(ci.value + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1);
-          co.min = d.toISOString().slice(0, 10);
-          if (co.value && co.value <= ci.value) co.value = '';
+          co.min = ci.value;   // the same day is a day-use booking
+          if (co.value && co.value < ci.value) co.value = '';
         }
       });
     }
@@ -413,6 +422,7 @@
         start: start,
         end: endSel ? document.querySelector(endSel) : null,
         nightly: box.hasAttribute('data-dp-nightly'),
+        sameDay: box.hasAttribute('data-dp-nightly'),
         blocked: blocked,
         min: (host && host.getAttribute('data-today')) || start.min || '',
         months: months ? parseInt(months, 10) : 'auto'

@@ -47,8 +47,9 @@ function schedule(r, times) {
   return {
     startDate: start,
     endDate: end < start ? start : end,
-    startTime: isRoom ? times.checkIn : (hhmm(r.start_time) || null),
-    endTime: isRoom ? times.checkOut : (hhmm(r.end_time) || null),
+    // Rooms: the booking's own times (a day-use booking always has them), else the Settings times.
+    startTime: isRoom ? (hhmm(r.start_time) || times.checkIn) : (hhmm(r.start_time) || null),
+    endTime: isRoom ? (hhmm(r.end_time) || times.checkOut) : (hhmm(r.end_time) || null),
   };
 }
 

@@ -59,7 +59,7 @@
   <div class="ap-section">
     <div class="ap-section-intro">
       <h2>Guests and price</h2>
-      <p>A room booking costs this nightly rate × the number of nights.</p>
+      <p>An overnight booking costs the nightly rate × the number of nights. A same-day (day use) booking costs the day-use rate.</p>
     </div>
     <div class="ap-section-body">
       <div class="row g-3">
@@ -75,6 +75,15 @@
             <input type="number" name="price" id="roomPrice" class="form-control"
               value="<%= old.price || '' %>" min="0" step="0.01" placeholder="0.00" required />
           </div>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label" for="roomDayRate">Day-use rate <span class="opt">(optional)</span></label>
+          <div class="input-group">
+            <span class="input-group-text">₱</span>
+            <input type="number" name="day_rate" id="roomDayRate" class="form-control" aria-describedby="roomDayRateHelp"
+              value="<%= old.day_rate === null || old.day_rate === undefined ? '' : old.day_rate %>" min="0" step="0.01" placeholder="Same as one night" />
+          </div>
+          <div class="form-text" id="roomDayRateHelp">Leave blank to charge the nightly rate for same-day bookings.</div>
         </div>
         <div class="col-md-4">
           <label class="form-label required" for="roomStatus">Status</label>

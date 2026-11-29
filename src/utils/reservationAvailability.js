@@ -45,16 +45,32 @@ async function releaseReservationItems(db, reservationId) {
   }
 }
 
-async function reconcileExpiredReservations(db) {
-  const today = new Date().toISOString().slice(0, 10);
-  const currentTime = new Date().toTimeString().slice(0, 5);
+/**
+ * Active bookings whose time is over (the reconciler completes them).
+ *   Overnight rooms: from the check-out date (server date), as before.
+ *   Same-day (day use) rooms: once their time-out has passed on that day, in resort time (UTC+8);
+ *     no time-out recorded → the Settings check-out time.
+ *   Cottages / venues / events: unchanged.
+ */
+async function findExpiredReservations(db, at = new Date()) {
+  const today = at.toISOString().slice(0, 10);
+  const currentTime = at.toTimeString().slice(0, 5);
+  const resort = new Date(at.getTime() + 8 * 3600000).toISOString();
+  const resortDate = resort.slice(0, 10), resortTime = resort.slice(11, 16);
+  let setting = null;
+  try { setting = await db.prepare("SELECT value FROM settings WHERE `key` = 'check_out_time'").get(); } catch { /* no settings: the usual 12:00 */ }
+  const defaultCheckOut = (/^\d{2}:\d{2}/.exec(setting?.value || '') || ['12:00'])[0];
 
-  const expiredReservations = await db.prepare(`
-    SELECT id, check_in_date, check_out_date, event_date, end_time
+  return db.prepare(`
+    SELECT id, booking_ref, status, reservation_type, check_in_date, check_out_date, event_date, start_time, end_time
     FROM reservations
     WHERE status NOT IN (${SKIPPED_STATUS_SQL})
       AND (
-        (reservation_type = 'room' AND check_out_date IS NOT NULL AND check_out_date <= ?)
+        (reservation_type = 'room' AND check_out_date IS NOT NULL
+          AND (check_in_date IS NULL OR check_out_date <> check_in_date) AND check_out_date <= ?)
+        OR
+        (reservation_type = 'room' AND check_out_date IS NOT NULL AND check_out_date = check_in_date
+          AND (check_out_date < ? OR (check_out_date = ? AND SUBSTR(COALESCE(NULLIF(end_time, ''), ?), 1, 5) <= ?)))
         OR
         -- Cottage / venue / event: finished once the last day has passed, or on
         -- the last day once its time-out has passed. Older venue rows only have
@@ -69,7 +85,11 @@ async function reconcileExpiredReservations(db) {
             )
           ))
       )
-  `).all(today, today, today, currentTime);
+  `).all(today, resortDate, resortDate, defaultCheckOut, resortTime, today, today, currentTime);
+}
+
+async function reconcileExpiredReservations(db) {
+  const expiredReservations = await findExpiredReservations(db);
 
   const completeReservation = (reservation) => db.transaction(async () => {
     const row = await db.prepare(`
@@ -128,6 +148,7 @@ module.exports = {
   FINAL_RESERVATION_STATUSES,
   ADMIN_HELD_STATUSES,
   releaseReservationItems,
+  findExpiredReservations,
   reconcileExpiredReservations,
   startReservationAvailabilityReconciler,
 };

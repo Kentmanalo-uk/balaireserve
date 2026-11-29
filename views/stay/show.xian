@@ -26,6 +26,7 @@
   const period = (b) => {
     if (isRoom) {
       const n = nightsBetween(b.start, b.end);
+      if (n <= 0) return { when: formatDate(b.start, 'ddd, MMM D, YYYY'), what: 'Day use' + (b.from && b.to ? ', ' + fmtTime(b.from) + ' – ' + fmtTime(b.to) : '') };
       return { when: formatDate(b.start, 'ddd, MMM D') + ' – ' + formatDate(b.end, 'ddd, MMM D, YYYY'), what: n + ' night' + (n === 1 ? '' : 's') };
     }
     const days = b.end > b.start ? formatDate(b.start, 'ddd, MMM D') + ' – ' + formatDate(b.end, 'ddd, MMM D, YYYY') : formatDate(b.start, 'ddd, MMM D, YYYY');
@@ -49,7 +50,11 @@
     <h1 class="sd-title"><%= item.name %></h1>
     <p class="sd-context">
       <% if (item.capacity) { %><span><%= isRoom ? 'Sleeps up to ' + item.capacity : 'Up to ' + item.capacity + ' guests' %></span><% } %>
+      <% if (isRoom && item.day_rate !== null && item.day_rate !== undefined && item.day_rate !== '') { %>
+      <span>Day use <%= formatPrice(item.day_rate) %> · Overnight <%= formatPrice(item.price) %> a night</span>
+      <% } else { %>
       <span><%= formatPrice(item.price) %> <%= isRoom ? 'a night' : (isPkg ? 'per event' : 'per booking') %></span>
+      <% } %>
       <% if (isRoom && item.floor) { %><span><%= item.floor %></span><% } %>
       <% if (kind === 'venue' && item.location) { %><span><%= item.location %></span><% } %>
       <span><i class="fas fa-location-dot" aria-hidden="true"></i>Gloria, Oriental Mindoro</span>

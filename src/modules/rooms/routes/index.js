@@ -15,6 +15,12 @@ const { requireAuth, requireRole } = require('../../../middleware/auth');
 const { attachListingControls } = require('../../../utils/listingControls');
 
 const router     = express.Router();
+
+// Day-use rate from the form: blank means "charge one night" (stored as NULL).
+function dayRateFrom(value) {
+  const v = String(Array.isArray(value) ? value[0] : (value ?? '')).trim();
+  return v === '' ? null : Math.round(Number(v) * 100) / 100;
+}
 const CAN_MANAGE = ['admin', 'staff'];
 attachListingControls(router, { table: 'rooms', base: '/rooms', noun: 'Room' });
 
@@ -103,6 +109,7 @@ router.post('/',
     body('room_type_id').isInt().withMessage('Select a room type.'),
     body('capacity').isInt({ min: 1 }).withMessage('Capacity must be at least 1.'),
     body('price').isFloat({ min: 0 }).withMessage('Enter a valid price.'),
+    body('day_rate').optional({ checkFalsy: true }).isFloat({ min: 0 }).withMessage('The day-use rate must be zero or more, or left blank.'),
   ],
   async (req, res) => {
     const errors    = validationResult(req);
@@ -113,14 +120,15 @@ router.post('/',
     }
 
     const { room_number, name, description, room_type_id, capacity, price, amenities, floor, status } = req.body;
+    const dayRate = dayRateFrom(req.body.day_rate);
     const amenitiesJson = amenities ? JSON.stringify(amenities.split(',').map(a => a.trim()).filter(Boolean)) : '[]';
     const imagePaths    = (req.files || []).map(f => `/uploads/rooms/${f.filename}`);
     const imagesJson    = JSON.stringify(imagePaths);
 
     const id = (await db.prepare(`
-      INSERT INTO rooms (room_type_id, room_number, name, description, capacity, price, amenities, images, floor, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(room_type_id, room_number, name, description || '', capacity, price, amenitiesJson, imagesJson, floor || '', status || 'available')).lastInsertRowid;
+      INSERT INTO rooms (room_type_id, room_number, name, description, capacity, price, day_rate, amenities, images, floor, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(room_type_id, room_number, name, description || '', capacity, price, dayRate, amenitiesJson, imagesJson, floor || '', status || 'available')).lastInsertRowid;
 
     await req.audit('create', 'rooms', id, null, { room_number, name });
     req.session.flash = { success: `Room ${room_number} created successfully.` };
@@ -177,6 +185,7 @@ router.post('/:id/edit',
     body('name').trim().notEmpty().withMessage('Room name is required.'),
     body('capacity').isInt({ min: 1 }).withMessage('Capacity must be at least 1.'),
     body('price').isFloat({ min: 0 }).withMessage('Enter a valid price.'),
+    body('day_rate').optional({ checkFalsy: true }).isFloat({ min: 0 }).withMessage('The day-use rate must be zero or more, or left blank.'),
   ],
   async (req, res) => {
     const old       = await db.prepare(`SELECT * FROM rooms WHERE id=?`).get(req.params.id);
@@ -191,6 +200,7 @@ router.post('/:id/edit',
     }
 
     const { name, description, room_type_id, capacity, price, amenities, floor, status } = req.body;
+    const dayRate = dayRateFrom(req.body.day_rate);
     const amenitiesJson = amenities ? JSON.stringify(amenities.split(',').map(a => a.trim()).filter(Boolean)) : '[]';
 
     // Images to keep (not removed by user)
@@ -211,11 +221,11 @@ router.post('/:id/edit',
     const imagesJson = JSON.stringify([...keepImages, ...newImages]);
 
     await db.prepare(`
-      UPDATE rooms SET name=?,description=?,room_type_id=?,capacity=?,price=?,amenities=?,images=?,floor=?,status=?,updated_at=NOW()
+      UPDATE rooms SET name=?,description=?,room_type_id=?,capacity=?,price=?,day_rate=?,amenities=?,images=?,floor=?,status=?,updated_at=NOW()
       WHERE id=?
-    `).run(name, description || '', room_type_id, capacity, price, amenitiesJson, imagesJson, floor || '', status, req.params.id);
+    `).run(name, description || '', room_type_id, capacity, price, dayRate, amenitiesJson, imagesJson, floor || '', status, req.params.id);
 
-    await req.audit('update', 'rooms', req.params.id, { name: old.name, price: old.price }, { name, price, status });
+    await req.audit('update', 'rooms', req.params.id, { name: old.name, price: old.price, day_rate: old.day_rate }, { name, price, day_rate: dayRate, status });
     req.session.flash = { success: 'Room updated successfully.' };
     res.redirect(`/rooms/${req.params.id}`);
   }

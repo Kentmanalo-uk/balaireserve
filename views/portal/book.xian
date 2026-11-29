@@ -34,12 +34,14 @@
   ];
   const _blk = (row) => JSON.stringify(row.blocked || []);
   const _esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const _hasDay = (r) => r.day_rate !== null && r.day_rate !== undefined && r.day_rate !== '';
   // The item chosen on a listing page (/stay/…, /portal/rooms …) starts ticked.
   const _pre = (kind, row) => (_sel === kind && String(filters.item_id) === String(row.id)) ? 'checked' : '';
   // Checklist rows for rooms, cottages and the venue (one booking = one type, one or more items).
   const _lists = {
     room:    { title: 'Rooms',    help: 'Tick every room you need — for a group, tick several.', rows: rooms,
-               label: r => (r.room_number ? r.room_number + ' – ' : '') + r.name, meta: r => 'Sleeps ' + r.capacity + ' · ' + formatPrice(r.price) + ' / night' },
+               label: r => (r.room_number ? r.room_number + ' – ' : '') + r.name,
+               meta: r => 'Sleeps ' + r.capacity + ' · ' + (_hasDay(r) ? 'Day use ' + formatPrice(r.day_rate) + ' · Overnight ' : '') + formatPrice(r.price) + ' / night' },
     cottage: { title: 'Cottages', help: 'Tick every cottage you need.', rows: cottages,
                label: c => c.name, meta: c => 'Up to ' + c.capacity + ' guests · ' + formatPrice(c.price) + ' per booking' },
     venue:   { title: 'Venues',   help: 'Tick the venue (or venues) for your event.', rows: venues,
@@ -51,7 +53,7 @@
       <legend class="form-label">${L.title}</legend>
       <p class="ic-help" id="${kind}ListHelp">${L.help} Ones already booked for your dates are greyed out.</p>
       ${L.rows.length ? '<div class="ic-list">' + L.rows.map(r => `<label class="ic-row">
-        <input type="checkbox" data-item value="${r.id}" data-name="${_esc(L.label(r))}" data-price="${r.price}" data-cap="${r.capacity}"
+        <input type="checkbox" data-item value="${r.id}" data-name="${_esc(L.label(r))}" data-price="${r.price}" data-day-rate="${kind === 'room' && _hasDay(r) ? r.day_rate : ''}" data-cap="${r.capacity}"
           data-images="${encodeURIComponent(JSON.stringify(r.imagesList || []))}" data-blocked="${_esc(_blk(r))}" ${_pre(kind, r)} />
         <span class="ic-main"><span class="ic-name">${_esc(L.label(r))}</span><span class="ic-meta">${_esc(L.meta(r))}</span></span>
         <span class="ic-flag" hidden>Booked</span>
@@ -182,6 +184,15 @@
                   <label class="form-label" for="checkOutDate">Check-out</label>
                   <input type="date" name="check_out_date" id="checkOutDate" class="form-control" value="<%= old.check_out_date || filters.checkout || '' %>" />
                 </div>
+                <div class="col-6">
+                  <label class="form-label" for="roomStartTime">Time in</label>
+                  <input type="time" id="roomStartTime" class="form-control" value="<%= _qStart || String(terms.checkInTime || '14:00').slice(0, 5) %>" aria-describedby="roomTimeHint" />
+                </div>
+                <div class="col-6">
+                  <label class="form-label" for="roomEndTime">Time out</label>
+                  <input type="time" id="roomEndTime" class="form-control" value="<%= _qEnd || String(terms.checkOutTime || '12:00').slice(0, 5) %>" aria-describedby="roomTimeHint" />
+                </div>
+                <p class="wiz-hint col-12 mb-0" id="roomTimeHint">Staying overnight? Keep the usual times. For day use (a day tour), choose the same date for check-in and check-out and set your hours.</p>
               </div>
               <div class="bw-cal" id="roomCal" aria-label="Availability calendar for the selected room"></div>
               <p class="wiz-hint d-none" id="roomPricePreview"><span id="roomPriceText"></span></p>
@@ -691,7 +702,8 @@
     if (!l) return;
     var q = null;
     if (t === 'room') {
-      if (checkIn.value && checkOut.value && checkOut.value >= checkIn.value) q = { type: t, check_in_date: checkIn.value, check_out_date: checkOut.value };
+      if (checkIn.value && checkOut.value && checkOut.value >= checkIn.value) q = { type: t, check_in_date: checkIn.value, check_out_date: checkOut.value,
+        start_time: (roomStartEl && roomStartEl.value) || '', end_time: (roomEndEl && roomEndEl.value) || '' };
     } else {
       var dEl = t === 'cottage' ? cottageDateEl : document.getElementById('eventDate');
       var sEl = t === 'cottage' ? cottageStartEl : document.getElementById('eventStartTime');
@@ -1029,7 +1041,12 @@
       if (!ci.value) return fieldError(ci, 'Please choose a check-in date.');
       if (!checkDateMin(ci)) return;
       if (!co.value) return fieldError(co, 'Please choose a check-out date.');
-      if (ci.value >= co.value) return fieldError(co, 'Check-out must be after check-in.');
+      if (co.value < ci.value) return fieldError(co, 'Check-out can’t be before check-in.');
+      if (co.value === ci.value) {
+        if (!roomStartEl.value) return fieldError(roomStartEl, 'For day use, choose your time in.');
+        if (!roomEndEl.value) return fieldError(roomEndEl, 'For day use, choose your time out.');
+        if (roomEndEl.value <= roomStartEl.value) return fieldError(roomEndEl, 'Time out must be after time in.');
+      }
       if (!checkDateMin(co)) return;
       checkAvailability();
       if (roomConflict) return fieldError(ci, roomConflict);
@@ -1074,16 +1091,25 @@
     return (checkIn && checkOut && checkIn.value && checkOut.value) ? Math.round((new Date(checkOut.value) - new Date(checkIn.value)) / 86400000) : 0;
   }
   // One room's price for the chosen dates (same rule as the server).
-  function roomLine(it) { var n = roomNights(); return n > 0 ? it.price * n : 0; }
+  var roomStartEl = document.getElementById('roomStartTime'), roomEndEl = document.getElementById('roomEndTime');
+  function isRoomDayUse() { return !!(checkIn && checkOut && checkIn.value && checkOut.value === checkIn.value); }
+  // Overnight: nightly rate × nights. Same day (day use): the day-use rate, or one night when none is set.
+  function roomLine(it) {
+    var n = roomNights();
+    if (n > 0) return it.price * n;
+    if (isRoomDayUse()) return it.dayRate !== null ? it.dayRate : it.price;
+    return 0;
+  }
   function calcRoomPrice() {
     if (!checkIn || !checkOut) return;
     var items = picked('room'), nights = roomNights();
     var total = items.reduce(function (s, it) { return s + roomLine(it); }, 0);
     if (items.length && total > 0) {
       totalHid.value = total.toFixed(2);
-      prevText.innerHTML = (items.length === 1
-        ? nights + ' night' + (nights === 1 ? '' : 's') + ' × ' + fmtPrice(items[0].price)
-        : items.length + ' rooms × ' + nights + ' night' + (nights === 1 ? '' : 's')) + ' = <strong>' + fmt(total) +
+      var what = isRoomDayUse()
+        ? 'Day use' + (roomStartEl && roomEndEl && roomStartEl.value && roomEndEl.value ? ' ' + fmtTime(roomStartEl.value) + ' – ' + fmtTime(roomEndEl.value) : '') + (items.length > 1 ? ', ' + items.length + ' rooms' : '')
+        : (items.length === 1 ? nights + ' night' + (nights === 1 ? '' : 's') + ' × ' + fmtPrice(items[0].price) : items.length + ' rooms × ' + nights + ' night' + (nights === 1 ? '' : 's'));
+      prevText.innerHTML = esc(what) + ' = <strong>' + fmt(total) +
         '</strong> · downpayment ' + fmt(Math.ceil(total * downpaymentPercent / 100));
       preview.classList.remove('d-none');
     } else {
@@ -1094,6 +1120,7 @@
   }
   if (checkIn)  checkIn.addEventListener('change', function () { calcRoomPrice(); refreshAvailability(); });
   if (checkOut) checkOut.addEventListener('change', function () { calcRoomPrice(); refreshAvailability(); });
+  [roomStartEl, roomEndEl].forEach(function (el) { if (el) el.addEventListener('change', function () { calcRoomPrice(); refreshAvailability(); }); });
 
   // ── Cottage price calc ───────────────────────────────────────────────────
   var cottagePreview = document.getElementById('cottagePricePreview');
@@ -1289,14 +1316,22 @@
       var ci = (checkIn || {}).value || '', co = (checkOut || {}).value || '';
       if (rooms2.length) { item = many(rooms2, 'room', 'rooms'); sub = rooms2.length === 1 ? 'Room · sleeps up to ' + rooms2[0].cap : namesOf(rooms2) + ' · sleep up to ' + capOf(rooms2) + ' together'; }
       html += item ? '<div class="sum-item"><div class="sum-item-name">' + esc(item) + '</div><div class="sum-item-sub">' + esc(sub) + '</div></div>' : row('Type', 'Room');
-      if (ci) html += row('Check-in', esc(fmtDate(ci)));
-      if (co) html += row('Check-out', esc(fmtDate(co)));
+      var dayUse2 = isRoomDayUse(), rst = (roomStartEl || {}).value || '', ret = (roomEndEl || {}).value || '';
+      if (dayUse2) {
+        html += row('Day use', esc(fmtDate(ci)));
+        if (rst && ret) html += row('Time', esc(fmtTime(rst) + ' – ' + fmtTime(ret)));
+      } else {
+        if (ci) html += row('Check-in', esc(fmtDate(ci)) + (rst ? ' · ' + esc(fmtTime(rst)) : ''));
+        if (co) html += row('Check-out', esc(fmtDate(co)) + (ret ? ' · ' + esc(fmtTime(ret)) : ''));
+      }
       var nights2 = roomNights();
       rooms2.forEach(function (it) {
         var label = (rooms2.length > 1 ? esc(it.name) + ': ' : '') + fmtPrice(it.price);
         html += nights2 > 0
           ? row(label + ' × ' + nights2 + ' night' + (nights2 === 1 ? '' : 's'), fmt(roomLine(it)), 'sum-line')
-          : row(rooms2.length > 1 ? esc(it.name) : 'Rate', fmtPrice(it.price) + ' / night');
+          : dayUse2
+            ? row((rooms2.length > 1 ? esc(it.name) + ': ' : '') + (it.dayRate !== null ? 'Day-use rate' : 'Day use (one night’s rate)'), fmt(roomLine(it)), 'sum-line')
+            : row(rooms2.length > 1 ? esc(it.name) : 'Rate', fmtPrice(it.price) + ' / night');
       });
 
     } else if (type === 'cottage') {
@@ -1387,6 +1422,7 @@
   /* ── Availability: the selected item's booked periods (the same data the date picker shows).
      Explained next to the calendar; the server checks again when the booking is submitted. */
   var roomConflict = '', dayConflict = '';
+  var DEF_IN = <%- JSON.stringify(String(terms.checkInTime || '14:00').slice(0, 5)) %>, DEF_OUT = <%- JSON.stringify(String(terms.checkOutTime || '12:00').slice(0, 5)) %>;
   // Booked periods of everything the booking holds (shown together on the date picker).
   function blockedFor(t) {
     var items = t === 'event' ? [selItem(venueSel)].filter(Boolean) : picked(t);
@@ -1409,10 +1445,13 @@
     if (t === 'room') {
       var rooms3 = picked('room');
       var ci = checkIn && checkIn.value, co = checkOut && checkOut.value;
-      if (!rooms3.length || !ci || !co || co <= ci) return;
-      var hitRooms = rooms3.filter(function (it) { return (it.blocked || []).some(function (b) { return b.start < co && b.end > ci; }); });
+      if (!rooms3.length || !ci || !co || co < ci) return;
+      // Date + time on both sides, the same rule as the server (blocked periods carry their times).
+      var rs = ci + ' ' + ((roomStartEl && roomStartEl.value) || DEF_IN), re = co + ' ' + ((roomEndEl && roomEndEl.value) || DEF_OUT);
+      if (re <= rs) return;
+      var hitRooms = rooms3.filter(function (it) { return (it.blocked || []).some(function (b) { return (b.start + ' ' + (b.from || DEF_IN)) < re && (b.end + ' ' + (b.to || DEF_OUT)) > rs; }); });
       if (!hitRooms.length) return;
-      roomConflict = namesOf(hitRooms) + (hitRooms.length === 1 ? ' is' : ' are') + ' already booked for some of these nights. Untick ' + (hitRooms.length === 1 ? 'it' : 'them') + ' or choose other dates.';
+      roomConflict = namesOf(hitRooms) + (hitRooms.length === 1 ? ' is' : ' are') + ' already booked for some of this time. Untick ' + (hitRooms.length === 1 ? 'it' : 'them') + ' or choose other dates or hours.';
       msg = roomConflict;
       anchor = document.getElementById('roomCal');
     } else if (t === 'cottage' || t === 'venue' || t === 'event') {
@@ -1514,7 +1553,7 @@
 
   // Keep entries if the server sends the guest back with an error (e.g. dates just taken).
   var DRAFT_KEY = 'br-book-draft';
-  var DRAFT_FIELDS = ['reservationType','checkInDate','checkOutDate','cottageDate','cottageStartTime','cottageEndTime',
+  var DRAFT_FIELDS = ['reservationType','checkInDate','checkOutDate','roomStartTime','roomEndTime','cottageDate','cottageStartTime','cottageEndTime',
                       'venueSelect','packageSelect','eventDate','eventStartTime','eventEndTime','numGuests','contactPhone','specialRequests'];
   function saveDraft() {
     try {
@@ -1566,6 +1605,8 @@
     });
 
     if (type === 'room') {
+      setHidden('start_time', roomStartEl ? roomStartEl.value : '');
+      setHidden('end_time',   roomEndEl ? roomEndEl.value : '');
       disableWithin('cottageFields');
       disableWithin('venueFields');
     } else if (type === 'cottage') {
@@ -1611,7 +1652,7 @@
     var el = document.getElementById(id); if (el) el.min = today;
   });
   if (checkIn) checkIn.addEventListener('change', function () {
-    if (checkOut) { checkOut.min = this.value || today; if (checkOut.value && checkOut.value <= this.value) checkOut.value = ''; calcRoomPrice(); }
+    if (checkOut) { checkOut.min = this.value || today; if (checkOut.value && checkOut.value < this.value) checkOut.value = ''; calcRoomPrice(); }
   });
 
   /* ── Booking confirmation modal ─────────────────────────────────────── */
@@ -1695,7 +1736,7 @@
   pickers = {};
   if (window.BrDatePicker) {
     pickers.room = BrDatePicker.create(document.getElementById('roomCal'), {
-      start: checkIn, end: checkOut, nightly: true, blocked: blockedFor('room'), min: today
+      start: checkIn, end: checkOut, nightly: true, sameDay: true, blocked: blockedFor('room'), min: today
     });
     pickers.cottage = BrDatePicker.create(document.getElementById('cottageCal'), {
       start: cottageDateEl, blocked: blockedFor('cottage'), min: today

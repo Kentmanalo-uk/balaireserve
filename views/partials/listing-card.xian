@@ -78,6 +78,9 @@
 
     <div class="lst-foot">
       <p class="lst-price">
+        <% if (_kind === 'room' && _r.day_rate !== null && _r.day_rate !== undefined && _r.day_rate !== '') { %>
+        <span class="lst-unit">Day use</span> <strong><%= formatPrice(_r.day_rate) %></strong> <span class="lst-unit">·</span> <span class="lst-unit">Overnight</span>
+        <% } %>
         <strong><%= formatPrice(_r.price) %></strong> <span class="lst-unit"><%= _unit %></span>
         <% if (_kind === 'room' && _c.nights > 0) { %>
         <span class="lst-sub"><%= _c.nights %> night<%= _c.nights === 1 ? '' : 's' %>: <%= formatPrice(_r.price * _c.nights) %> total<% if (_dpPct) { %> · <%= formatPeso(Math.ceil(_r.price * _c.nights * _dpPct / 100)) %> down<% } %></span>

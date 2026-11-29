@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS rooms (
   description  TEXT,
   capacity     INT NOT NULL DEFAULT 2,
   price        DECIMAL(12,2) NOT NULL,
+  day_rate     DECIMAL(10,2) NULL,  -- same-day (day use) price; NULL = charge one night
   amenities    TEXT,              -- JSON array string
   images       TEXT,              -- JSON array of image paths
   floor        VARCHAR(50),

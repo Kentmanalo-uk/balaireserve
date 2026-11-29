@@ -56,8 +56,11 @@ const BOOKABLE_RESOURCE_STATUSES = new Set(['available', 'reserved', 'occupied',
 // Items of this type booked during the requested schedule (same rules as the booking itself).
 // requested: { checkIn, checkOut } for rooms, { date, startTime?, endTime? } otherwise.
 async function unavailableItemIds(itemType, requested) {
+  // A same-day room search without hours asks about the whole day.
+  const sameDay = itemType === 'room' && requested.checkIn && requested.checkIn === requested.checkOut && !(requested.startTime && requested.endTime);
   const schedule = itemType === 'room'
-    ? { check_in_date: requested.checkIn, check_out_date: requested.checkOut, start_time: requested.startTime || null, end_time: requested.endTime || null }
+    ? { check_in_date: requested.checkIn, check_out_date: requested.checkOut,
+        start_time: sameDay ? '00:00' : (requested.startTime || null), end_time: sameDay ? '23:59' : (requested.endTime || null) }
     : { check_in_date: requested.date, check_out_date: requested.date, start_time: requested.startTime || null, end_time: requested.endTime || null };
   return new Set(await bookingItems.bookedItemIds(itemType, schedule));
 }
@@ -466,7 +469,22 @@ router.post('/book',
         if (isNaN(Date.parse(s))) throw new Error('Please select a valid date.');
         if (s < today) throw new Error('Please select a valid date. The check-out date cannot be in the past.');
         const ci = Array.isArray(r.body.check_in_date) ? r.body.check_in_date[0] : r.body.check_in_date;
-        if (ci && s <= String(ci).trim()) throw new Error('Check-out date must be after check-in date.');
+        // Same day is a day-use booking (times checked below); otherwise check-out comes after check-in.
+        if (ci && s < String(ci).trim()) throw new Error('Check-out date cannot be before the check-in date.');
+      }
+      return true;
+    }),
+    // Rooms: a same-day (day use) booking needs a time-in and a later time-out; overnight times are optional.
+    body('end_time').custom((val, { req: r }) => {
+      if (r.body.reservation_type !== 'room') return true;
+      const one = v => (Array.isArray(v) ? v.find(x => x && String(x).trim()) : v) || '';
+      const ci = String(one(r.body.check_in_date)).trim(), co = String(one(r.body.check_out_date)).trim();
+      const st = String(one(r.body.start_time)).trim(), en = String(one(val)).trim();
+      const ok = (t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+      if ((st && !ok(st)) || (en && !ok(en))) throw new Error('Please enter valid times.');
+      if (ci && ci === co) {
+        if (!st || !en) throw new Error('For a same-day (day use) booking, choose your time in and time out.');
+        if (en <= st) throw new Error('Time out must be after time in.');
       }
       return true;
     }),
