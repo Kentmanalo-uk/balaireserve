@@ -16,6 +16,7 @@ const { withExistingPhotos, photosFirst, uniqueCatalogRows } = require('../../..
 const { publicSettings } = require('../../../utils/publicSettings');
 const { attachPlaces } = require('../../../utils/eventPackages');
 const { settingTimes } = require('../../../utils/bookingItems');
+const { venueTypeLabel } = require('../../../utils/venueTypes');
 
 const router = express.Router();
 
@@ -186,7 +187,8 @@ router.get('/:kind(room|cottage|venue)/:id', async (req, res, next) => {
   res.render('stay/show', {
     title:  `${item.name} – Balai-Reserve`,
     layout: 'layouts/landing',
-    kind, kindLabel: KINDS[kind].label,
+    // A venue shows its own type (Function Hall, Pavilion).
+    kind, kindLabel: kind === 'venue' && item.venue_type ? venueTypeLabel(item.venue_type) : KINDS[kind].label,
     item, blocked, others, packages, relatedPackages: [],
     prefill: prefillFrom(req.query, kind),
     bookable: BOOKABLE_STATUSES.has(item.status) && settings.guest_booking_enabled !== '0' && Number(item.guest_booking) !== 0,

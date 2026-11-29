@@ -33,7 +33,7 @@
           <label class="form-label required" for="venueType">Type</label>
           <select name="venue_type" id="venueType" class="form-select" required>
             <option value="">Select…</option>
-            <% for (const t of venueTypes) { %><option value="<%= t %>" <%= (old.venue_type || '') === t ? 'selected' : '' %>><%= statusLabel(t) %></option><% } %>
+            <% for (const t of venueTypes) { %><option value="<%= t.value %>" <%= (old.venue_type || '') === t.value ? 'selected' : '' %>><%= t.label %></option><% } %>
           </select>
         </div>
         <div class="col-md-8">

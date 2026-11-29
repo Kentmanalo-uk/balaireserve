@@ -297,4 +297,31 @@ async function extraChecks({ staff, guest, payMethod }) {
   if (typeof venueChecks === 'function') await venueChecks({ staff, guest });
 }
 
+// ═══ CHANGE 3: venue types ═══════════════════════════════════════════════════
+async function venueChecks({ staff, guest }) {
+  const v3 = await db.prepare('SELECT * FROM venues WHERE id = 3').get();
+  const save = (type) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries({ name: v3.name, venue_type: type, capacity: v3.capacity, description: v3.description || '', location: v3.location || '',
+      price: v3.price, price_note: v3.price_note || '', amenities: '', status: v3.status })) fd.append(k, String(v));
+    for (const img of JSON.parse(v3.images || '[]')) fd.append('keep_images', img);
+    return fetch(BASE + '/reservations'.replace('/reservations', '/venues/3/edit'), { method: 'POST', body: fd, redirect: 'manual', headers: { Cookie: staff._cookie() } });
+  };
+  let r = await staff.get('/venues/1/edit');
+  check('edit venue: Type offers Function Hall and Pavilion', /value="function_hall"[^>]*>Function Hall/.test(r.text) && /value="pavilion"[^>]*>Pavilion/.test(r.text));
+  r = await save('castle');
+  check('edit venue: an unknown type is refused', (await db.prepare('SELECT venue_type FROM venues WHERE id = 3').get()).venue_type === v3.venue_type);
+  r = await save('function_hall');
+  check('edit venue: saved as Function Hall', (await db.prepare('SELECT venue_type FROM venues WHERE id = 3').get()).venue_type === 'function_hall', 'status ' + r.status);
+  r = await staff.get('/venues');
+  check('venues list shows "Function Hall"', /data-label="Type">Function Hall</.test(r.text));
+  r = await staff.get('/venues/3');
+  check('venue page shows "Function Hall"', /<dt>Type<\/dt><dd>Function Hall<\/dd>/.test(r.text));
+  r = await guest.get('/stay/venue/3');
+  check('/stay venue page shows "Function Hall"', /class="sd-kicker">Function Hall/.test(r.text));
+  r = await guest.get('/portal/venues?type=function_hall');
+  check('portal venues: filtering by Function Hall finds the venue', r.status === 200 && r.text.includes(v3.name));
+  await save(v3.venue_type);   // back as it was in the copy
+}
+
 main().catch(e => { console.error(e); process.exit(1); });

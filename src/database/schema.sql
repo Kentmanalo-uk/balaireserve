@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS venues (
   id           INT AUTO_INCREMENT PRIMARY KEY,
   name         VARCHAR(255) NOT NULL,
   venue_type   VARCHAR(50) NOT NULL,
-               -- function_hall | outdoor | garden | pavilion | poolside | event_space
+               -- function_hall | pavilion  (the list: src/utils/venueTypes.js)
   capacity     INT NOT NULL DEFAULT 50,
   description  TEXT,
   location     VARCHAR(255),

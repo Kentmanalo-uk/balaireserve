@@ -12,6 +12,7 @@ const db      = require('../../../config/database');
 const { uploadDir, uploadFileFromUrl } = require('../../../config/paths');
 const { requireAuth, requireRole } = require('../../../middleware/auth');
 const { attachListingControls } = require('../../../utils/listingControls');
+const { VENUE_TYPE_VALUES, venueTypeOptions } = require('../../../utils/venueTypes');
 
 const router  = express.Router();
 const CAN_MANAGE = ['admin', 'staff'];
@@ -57,11 +58,15 @@ function removeVenueImage(imagePath) {
   });
 }
 
-// Only venue_types that exist on at least one active venue
+// Filter on the venues list: every venue type, plus any older value a venue still has.
 async function getActiveVenueTypes() {
-  return (await db.prepare(
-    `SELECT DISTINCT venue_type FROM venues WHERE is_active = 1 ORDER BY venue_type`
-  ).all()).map(r => r.venue_type);
+  const used = (await db.prepare(`SELECT DISTINCT venue_type FROM venues ORDER BY venue_type`).all()).map(r => r.venue_type).filter(Boolean);
+  return [...new Set([...VENUE_TYPE_VALUES, ...used])];
+}
+
+// The type must be one from the shared list (src/utils/venueTypes.js), or the venue's own older value.
+function checkVenueType(value, current = null) {
+  return VENUE_TYPE_VALUES.includes(value) || (current && value === current);
 }
 
 // GET /venues
@@ -92,8 +97,7 @@ router.get('/', requireAuth, async (req, res) => {
 
 // GET /venues/new
 router.get('/new', requireAuth, requireRole(...CAN_MANAGE), async (req, res) => {
-  const venueTypes = await getActiveVenueTypes();
-  res.render('venues/form', { title: 'Add Venue', layout: 'layouts/main', venue: null, venueTypes, errors: [], old: {} });
+  res.render('venues/form', { title: 'Add Venue', layout: 'layouts/main', venue: null, venueTypes: venueTypeOptions(), errors: [], old: {} });
 });
 
 // POST /venues
@@ -102,12 +106,13 @@ router.post('/',
   upload.array('images', 5),
   [
     body('name').trim().notEmpty().withMessage('Venue name is required.'),
-    body('venue_type').notEmpty().withMessage('Venue type is required.'),
+    body('venue_type').notEmpty().withMessage('Venue type is required.').bail()
+      .custom(v => checkVenueType(v)).withMessage('Choose a venue type from the list.'),
     body('capacity').isInt({ min: 1 }).withMessage('Capacity must be at least 1.'),
     body('price').isFloat({ min: 0 }).withMessage('Enter a valid price.'),
   ],
   async (req, res) => {
-    const venueTypes = await getActiveVenueTypes();
+    const venueTypes = venueTypeOptions();
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       cleanupUploads(req.files);
@@ -151,7 +156,7 @@ router.get('/:id', requireAuth, async (req, res) => {
 router.get('/:id/edit', requireAuth, requireRole(...CAN_MANAGE), async (req, res) => {
   const venue = await db.prepare(`SELECT * FROM venues WHERE id = ?`).get(req.params.id);
   if (!venue) { req.session.flash = { error: 'Venue not found.' }; return res.redirect('/venues'); }
-  const venueTypes = await getActiveVenueTypes();
+  const venueTypes = venueTypeOptions(venue.venue_type);
   try { venue.amenitiesStr = JSON.parse(venue.amenities || '[]').join(', '); } catch { venue.amenitiesStr = ''; }
   venue.imagesList = parseImages(venue.images);
   res.render('venues/form', { title: `Edit ${venue.name}`, layout: 'layouts/main', venue, venueTypes, errors: [], old: venue });
@@ -173,12 +178,13 @@ router.post('/:id/edit',
       req.session.flash = { error: 'Venue not found.' };
       return res.redirect('/venues');
     }
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
+    const errors = validationResult(req).array();
+    if (!checkVenueType(req.body.venue_type, old.venue_type)) errors.push({ msg: 'Choose a venue type from the list.' });
+    if (errors.length) {
       cleanupUploads(req.files);
-      const venueTypes = await getActiveVenueTypes();
+      const venueTypes = venueTypeOptions(old.venue_type);
       old.imagesList = parseImages(old.images);
-      return res.render('venues/form', { title: 'Edit Venue', layout: 'layouts/main', venue: old, venueTypes, errors: errors.array(), old: { ...old, ...req.body } });
+      return res.render('venues/form', { title: 'Edit Venue', layout: 'layouts/main', venue: old, venueTypes, errors, old: { ...old, ...req.body } });
     }
     const { name, venue_type, capacity, description, location, price, price_note, amenities, status } = req.body;
     const amenitiesJson = amenities ? JSON.stringify(amenities.split(',').map(a => a.trim()).filter(Boolean)) : '[]';
@@ -190,7 +196,7 @@ router.post('/:id/edit',
     const newImages = (req.files || []).map(file => `/uploads/venues/${file.filename}`);
     if (keepImages.length + newImages.length > 5) {
       cleanupUploads(req.files);
-      const venueTypes = await getActiveVenueTypes();
+      const venueTypes = venueTypeOptions(old.venue_type);
       old.imagesList = existingImages;
       return res.status(400).render('venues/form', {
         title: 'Edit Venue', layout: 'layouts/main', venue: old, venueTypes,
