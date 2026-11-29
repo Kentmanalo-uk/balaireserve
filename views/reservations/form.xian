@@ -18,7 +18,19 @@
 <%
   const sel = (a, b) => String(a ?? '') === String(b ?? '') ? 'selected' : '';
   const statusNote = (row) => ['maintenance','unavailable'].includes(row.status) ? ' [' + row.status + ']' : '';
+  const ticked = (row) => (old.item_ids || []).map(String).includes(String(row.id)) ? 'checked' : '';
+  // One checklist row: code + name, capacity and rate (per night for rooms, per booking otherwise).
+  const checkRow = (kind, row, label, rate) => ({ kind, row, label, rate });
+  const lists = [
+    { kind: 'room', title: 'Rooms', help: 'Tick every room this guest is booking.',
+      rows: rooms.map(r => checkRow('room', r, r.room_number + ' – ' + r.name, formatPeso(r.price) + '/night')) },
+    { kind: 'cottage', title: 'Cottages', help: 'Tick every cottage this guest is booking.',
+      rows: cottages.map(c => checkRow('cottage', c, c.name + ' #' + c.id, formatPeso(c.price) + ' per booking')) },
+    { kind: 'venue', title: 'Venues', help: 'Tick every venue this guest is booking.',
+      rows: venues.map(v => checkRow('venue', v, v.name + ' #' + v.id, formatPeso(v.price) + ' per booking')) },
+  ];
 %>
+<link rel="stylesheet" href="/css/item-checklist.css" />
 
 <form action="/reservations" method="POST" id="walkInForm" novalidate data-no-autosubmit-lock>
 <div class="form-layout">
@@ -83,25 +95,33 @@
         </div>
       </div>
       <div class="row g-3 mt-0" id="itemFields" style="display:none;">
-        <div class="col-12 item-field" data-types="room">
-          <label class="form-label required" for="roomId">Room</label>
-          <select name="room_id" id="roomId" class="form-select price-source">
-            <option value="">Select room...</option>
-            <% for (const r of rooms) { %>
-            <option value="<%= r.id %>" data-price="<%= r.price %>" <%= sel(old.room_id, r.id) %>><%= r.room_number %> – <%= r.name %> (Cap: <%= r.capacity %>) – <%= formatPeso(r.price) %>/night<%= statusNote(r) %></option>
+        <% for (const list of lists) { %>
+        <div class="col-12 item-field" data-types="<%= list.kind %>">
+          <fieldset class="item-checklist" id="<%= list.kind %>List" data-kind="<%= list.kind %>" aria-describedby="<%= list.kind %>ListHelp <%= list.kind %>ListCount">
+            <legend class="form-label required"><%= list.title %></legend>
+            <p class="ic-help" id="<%= list.kind %>ListHelp"><%= list.help %> Ones already booked for the chosen dates and times are greyed out.</p>
+            <% if (!list.rows.length) { %>
+            <p class="ic-empty">None are set up yet.</p>
+            <% } else { %>
+            <div class="ic-list">
+              <% for (const it of list.rows) { %>
+              <label class="ic-row">
+                <input type="checkbox" class="price-source" name="item_ids[]" value="<%= it.row.id %>" data-item
+                  data-name="<%= it.label %>" data-price="<%= it.row.price %>" data-cap="<%= it.row.capacity %>" <%= ticked(it.row) %> />
+                <span class="ic-main">
+                  <span class="ic-name"><%= it.label %><%= statusNote(it.row) %></span>
+                  <span class="ic-meta">Cap <%= it.row.capacity %> · <%= it.rate %></span>
+                </span>
+                <span class="ic-flag" hidden>Booked</span>
+              </label>
+              <% } %>
+            </div>
             <% } %>
-          </select>
+            <p class="ic-count" id="<%= list.kind %>ListCount" aria-live="polite"></p>
+          </fieldset>
         </div>
-        <div class="col-12 item-field" data-types="cottage">
-          <label class="form-label required" for="cottageId">Cottage</label>
-          <select name="cottage_id" id="cottageId" class="form-select price-source">
-            <option value="">Select cottage...</option>
-            <% for (const c of cottages) { %>
-            <option value="<%= c.id %>" data-price="<%= c.price %>" <%= sel(old.cottage_id, c.id) %>><%= c.name %> #<%= c.id %> (Cap: <%= c.capacity %>) – <%= formatPeso(c.price) %><%= statusNote(c) %></option>
-            <% } %>
-          </select>
-        </div>
-        <div class="col-md-6 item-field" data-types="venue event">
+        <% } %>
+        <div class="col-md-6 item-field" data-types="event">
           <label class="form-label" id="venueLabel" for="venueId">Venue</label>
           <select name="venue_id" id="venueId" class="form-select price-source">
             <option value="">Select venue...</option>
@@ -228,6 +248,8 @@
         <dl aria-live="polite">
           <dt>Type</dt><dd id="sumType">—</dd>
           <dt>Booked</dt><dd id="sumItem" style="text-align:right;font-weight:500">—</dd>
+          <dt>Selected</dt><dd id="sumCount">—</dd>
+          <dt>Capacity</dt><dd id="sumCap">—</dd>
           <dt>Dates</dt><dd id="sumDates" style="font-weight:500">—</dd>
           <dt class="fa-total">Total</dt><dd class="fa-total" id="sumTotal">—</dd>
           <dt>Downpayment</dt><dd id="sumDown">—</dd>
@@ -241,6 +263,7 @@
 </div>
 </form>
 
+<script src="/js/item-checklist.js"></script>
 <script>
 (function () {
   var form        = document.getElementById('walkInForm');
@@ -266,6 +289,12 @@
     var opt = s && s.options[s.selectedIndex];
     return opt && opt.value ? parseFloat(opt.dataset.price || 0) : 0;
   }
+  // The checklist of the chosen type (rooms, cottages or venues), or null for events.
+  function activeList() {
+    var t = resType.value;
+    return (t === 'room' || t === 'cottage' || t === 'venue') ? document.getElementById(t + 'List') : null;
+  }
+  function pickedItems() { var l = activeList(); return l ? ItemChecklist.checked(l) : []; }
 
   function toggleFields() {
     var type = resType.value;
@@ -274,9 +303,10 @@
       var on = (el.dataset.types || '').split(' ').indexOf(type) !== -1;
       el.style.display = on ? '' : 'none';
       el.querySelectorAll('select').forEach(function (s) { s.disabled = !on; });
+      el.querySelectorAll('.item-checklist').forEach(function (fs) { fs.disabled = !on; });
     });
-    document.getElementById('venueLabel').classList.toggle('required', type === 'venue');
-    document.getElementById('venueLabel').textContent = type === 'event' ? 'Venue (optional)' : 'Venue';
+    document.getElementById('venueLabel').classList.toggle('required', false);
+    document.getElementById('venueLabel').textContent = 'Venue (optional)';
     document.getElementById('packageLabel').classList.toggle('required', type === 'event');
     document.getElementById('packageLabel').textContent = type === 'event' ? 'Event Package' : 'Event Package (optional)';
   }
@@ -286,16 +316,43 @@
     return Math.round((new Date(checkOut.value) - new Date(checkIn.value)) / 86400000);
   }
 
-  // Rooms: nightly price × nights. Cottages, venues and packages: flat price.
+  // What one ticked item costs for the chosen dates (the server prices it the same way).
+  function itemPrice(it) {
+    if (resType.value === 'room') { var n = nights(); return n > 0 ? it.price * n : 0; }
+    return it.price;
+  }
+  // Rooms: nightly price × nights, per room. Cottages, venues and packages: flat price each.
   function computedTotal() {
     var type = resType.value;
-    if (type === 'room') {
-      var n = nights();
-      return n > 0 ? priceOf('room_id') * n : 0;
-    }
-    if (type === 'cottage') return priceOf('cottage_id');
-    if (type === 'venue' || type === 'event') return (venueIncluded() ? 0 : priceOf('venue_id')) + priceOf('package_id');
+    var sum = pickedItems().reduce(function (s, it) { return s + itemPrice(it); }, 0);
+    if (type === 'room' || type === 'cottage') return sum;
+    if (type === 'venue') return sum + priceOf('package_id');
+    if (type === 'event') return (venueIncluded() ? 0 : priceOf('venue_id')) + priceOf('package_id');
     return 0;
+  }
+
+  // Items already booked for the chosen schedule are greyed out (asked from the server, which checks
+  // again on save). A ticked item that turns out to be booked is unticked, with a message.
+  var availNote = null;
+  function refreshAvailability() {
+    var l = activeList();
+    if (!l) return;
+    if (!checkIn.value) { ItemChecklist.markBooked(l, []); return; }
+    var q = new URLSearchParams({ type: resType.value, check_in_date: checkIn.value, check_out_date: checkOut.value || checkIn.value,
+      start_time: startTime.value || '', end_time: endTime.value || '' });
+    ItemChecklist.refresh(l, '/reservations/availability?' + q.toString(), function (dropped) {
+      if (dropped.length && window.appNotify) window.appNotify(dropped.join(', ') + (dropped.length === 1 ? ' is' : ' are') + ' already booked for this time and was unticked.', 'warning');
+      fillTotal(false); syncCount();
+      form.dispatchEvent(new Event('change'));
+    });
+  }
+  function syncCount() {
+    ['room', 'cottage', 'venue'].forEach(function (k) {
+      var l = document.getElementById(k + 'List'), box = document.getElementById(k + 'ListCount');
+      if (!l || !box) return;
+      var p = ItemChecklist.checked(l), cap = p.reduce(function (s, it) { return s + it.cap; }, 0);
+      box.textContent = p.length ? p.length + ' selected · combined capacity ' + cap : 'None selected yet.';
+    });
   }
 
   // An event package can include its own function hall: chosen automatically, and part of the package price.
@@ -336,7 +393,10 @@
     return !msg;
   }
 
-  resType.addEventListener('change', function () { toggleFields(); fillTotal(false); checkSchedule(); });
+  resType.addEventListener('change', function () { toggleFields(); fillTotal(false); checkSchedule(); refreshAvailability(); syncCount(); });
+  form.querySelectorAll('.item-checklist input[data-item]').forEach(function (cb) {
+    cb.addEventListener('change', function () { syncCount(); var l = activeList(); if (l) showListError(l, ''); });
+  });
   document.getElementById('packageId').addEventListener('change', function () {
     var hall = packageHall(), v = document.getElementById('venueId');
     if (hall && v && !v.value) v.value = hall;
@@ -350,14 +410,23 @@
       checkOut.value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
     }
   });
-  [checkIn, checkOut].forEach(function (el) { el.addEventListener('change', function () { fillTotal(false); checkSchedule(); }); });
-  [startTime, endTime].forEach(function (el) { el.addEventListener('change', checkSchedule); });
+  [checkIn, checkOut].forEach(function (el) { el.addEventListener('change', function () { fillTotal(false); checkSchedule(); refreshAvailability(); }); });
+  [startTime, endTime].forEach(function (el) { el.addEventListener('change', function () { checkSchedule(); refreshAvailability(); }); });
   totalAmt.addEventListener('input', function () { totalTouched = true; fillDownpayment(); });
   downpayReq.addEventListener('input', function () { dpTouched = downpayReq.value !== ''; });
   document.getElementById('recalcTotal').addEventListener('click', function () { fillTotal(true); });
   // ── Inline validation: messages sit under each field, the first problem gets focus ──
-  var REQUIRED_ITEM = { room: 'room_id', cottage: 'cottage_id', venue: 'venue_id', event: 'package_id' };
-  var ITEM_MSG = { room_id: 'Select a room.', cottage_id: 'Select a cottage.', venue_id: 'Select a venue.', package_id: 'Select an event package.' };
+  var REQUIRED_ITEM = { event: 'package_id' };
+  var ITEM_MSG = { package_id: 'Select an event package.' };
+  var LIST_MSG = { room: 'Tick at least one room.', cottage: 'Tick at least one cottage.', venue: 'Tick at least one venue.' };
+  function showListError(l, msg) {
+    var box = l.querySelector('.ic-error');
+    if (!box) { box = document.createElement('div'); box.className = 'ic-error field-msg'; box.setAttribute('role', 'alert'); l.appendChild(box); }
+    box.textContent = msg; box.classList.toggle('is-shown', !!msg);
+    l.classList.toggle('is-invalid', !!msg);
+    var block = l.closest('.form-block');
+    if (block) block.classList.toggle('has-error', !!msg || !!block.querySelector('.is-invalid'));
+  }
   function msgBox(el) {
     var id = el.id + 'Msg', box = document.getElementById(id);
     if (!box) {
@@ -391,7 +460,7 @@
   var guestEmail  = document.getElementById('guestEmail');
   var numGuests   = document.getElementById('numGuests');
   var paymentNow  = document.getElementById('paymentNow');
-  var FIELDS = [guestFirst, guestLast, guestEmail, resType, numGuests, document.getElementById('roomId'), document.getElementById('cottageId'), document.getElementById('venueId'), document.getElementById('packageId'), checkIn, checkOut, totalAmt, paymentNow];
+  var FIELDS = [guestFirst, guestLast, guestEmail, resType, numGuests, document.getElementById('venueId'), document.getElementById('packageId'), checkIn, checkOut, totalAmt, paymentNow];
   function show(el, msg) {
     var box = msgBox(el);
     box.textContent = msg; box.classList.toggle('is-shown', !!msg);
@@ -420,6 +489,11 @@
   form.addEventListener('submit', function (e) {
     var firstBad = null;
     FIELDS.forEach(function (el) { if (el && !validate(el) && !firstBad) firstBad = el; });
+    var list = activeList();
+    if (list && !pickedItems().length) {
+      showListError(list, LIST_MSG[resType.value]);
+      if (!firstBad) firstBad = list.querySelector('input[data-item]:not(:disabled)') || list;
+    }
     if (!checkSchedule() && !firstBad) firstBad = checkOut;
     if (firstBad) {
       e.preventDefault();
@@ -455,6 +529,8 @@
   toggleFields();
   if (!totalTouched) fillTotal(false);
   syncOverride();
+  syncCount();
+  refreshAvailability();
   // After a refused save, move focus to the explanation so it is read first.
   var serverErrors = document.getElementById('serverErrors');
   if (serverErrors) serverErrors.focus();
@@ -478,8 +554,13 @@
   function update() {
     var type = $('reservationType').value;
     $('sumType').textContent = TYPES[type] || '—';
-    var items = ['room_id', 'cottage_id', 'venue_id', 'package_id'].map(chosen).filter(Boolean);
+    var list = (type === 'room' || type === 'cottage' || type === 'venue') ? $(type + 'List') : null;
+    var picked = list ? ItemChecklist.checked(list) : [];
+    var items = picked.map(function (it) { return it.name; }).concat(['venue_id', 'package_id'].map(chosen).filter(Boolean));
     $('sumItem').textContent = items.length ? items.join(' + ') : '—';
+    $('sumCount').textContent = list ? (picked.length ? String(picked.length) : '—') : (items.length ? String(items.length) : '—');
+    var cap = picked.reduce(function (s, it) { return s + it.cap; }, 0);
+    $('sumCap').textContent = cap ? cap + ' guests' : '—';
     var a = $('checkInDate').value, b = $('checkOutDate').value;
     var t = [$('startTime').value, $('endTime').value].filter(Boolean).join('–');
     $('sumDates').textContent = a ? fmt(a) + (b && b !== a ? ' – ' + fmt(b) : '') + (t ? ' · ' + t : '') : '—';

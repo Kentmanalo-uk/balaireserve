@@ -1,5 +1,6 @@
 <% layout('layouts/portal') %>
 <link rel="stylesheet" href="/css/booking.css" />
+<link rel="stylesheet" href="/css/item-checklist.css" />
 
 <%# Embed package inclusions data for JS — one JSON object keyed by package id %>
 <script id="pkgData" type="application/json">
@@ -32,6 +33,32 @@
     ['event',   'Event package', eventTypes.length ? eventTypes.join(', ') + ' and more.' : 'Packaged events with inclusions.', minOf(packages), '/event', 'fa-champagne-glasses'],
   ];
   const _blk = (row) => JSON.stringify(row.blocked || []);
+  const _esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // The item chosen on a listing page (/stay/…, /portal/rooms …) starts ticked.
+  const _pre = (kind, row) => (_sel === kind && String(filters.item_id) === String(row.id)) ? 'checked' : '';
+  // Checklist rows for rooms, cottages and the venue (one booking = one type, one or more items).
+  const _lists = {
+    room:    { title: 'Rooms',    help: 'Tick every room you need — for a group, tick several.', rows: rooms,
+               label: r => (r.room_number ? r.room_number + ' – ' : '') + r.name, meta: r => 'Sleeps ' + r.capacity + ' · ' + formatPrice(r.price) + ' / night' },
+    cottage: { title: 'Cottages', help: 'Tick every cottage you need.', rows: cottages,
+               label: c => c.name, meta: c => 'Up to ' + c.capacity + ' guests · ' + formatPrice(c.price) + ' per booking' },
+    venue:   { title: 'Venues',   help: 'Tick the venue (or venues) for your event.', rows: venues,
+               label: v => v.name, meta: v => 'Up to ' + v.capacity + ' guests · ' + formatPrice(v.price) + ' per booking' },
+  };
+  const checklist = (kind) => {
+    const L = _lists[kind];
+    return `<fieldset class="item-checklist" id="${kind}List" data-kind="${kind}" aria-describedby="${kind}ListHelp ${kind}ListCount">
+      <legend class="form-label">${L.title}</legend>
+      <p class="ic-help" id="${kind}ListHelp">${L.help} Ones already booked for your dates are greyed out.</p>
+      ${L.rows.length ? '<div class="ic-list">' + L.rows.map(r => `<label class="ic-row">
+        <input type="checkbox" data-item value="${r.id}" data-name="${_esc(L.label(r))}" data-price="${r.price}" data-cap="${r.capacity}"
+          data-images="${encodeURIComponent(JSON.stringify(r.imagesList || []))}" data-blocked="${_esc(_blk(r))}" ${_pre(kind, r)} />
+        <span class="ic-main"><span class="ic-name">${_esc(L.label(r))}</span><span class="ic-meta">${_esc(L.meta(r))}</span></span>
+        <span class="ic-flag" hidden>Booked</span>
+      </label>`).join('') + '</div>' : '<p class="ic-empty">None are open for online booking right now.</p>'}
+      <p class="ic-count" id="${kind}ListCount" aria-live="polite"></p>
+    </fieldset>`;
+  };
   const browseFor = { room: '/portal/rooms', cottage: '/portal/cottages', venue: '/portal/venues', event: '/portal/venues#packages' };
   const isPlaceholder = (v) => !v || v === '—' || /^[X\-\s—]+$/i.test(String(v));
   const payMethods = paymentInfo.methods || [];
@@ -124,7 +151,7 @@
                 <p class="sel-item-facts"><%= _sel === 'room' ? 'Sleeps ' : 'Up to ' %><%= selectedItem.capacity %><%= _sel === 'room' ? '' : ' guests' %> · <strong><%= formatPrice(selectedItem.price) %></strong> <%= _unit %></p>
               </div>
             </div>
-            <p class="lock-note"><i class="fas fa-lock" aria-hidden="true"></i><span>You chose this from its listing, so the type and the <%= _sel === 'room' ? 'room' : (_sel === 'cottage' ? 'cottage' : 'venue') %> are locked for this booking. <a href="<%= browseFor[_sel] || '/portal' %>">Go back to browse</a> to pick a different one.</span></p>
+            <p class="lock-note"><i class="fas fa-lock" aria-hidden="true"></i><span>You chose this from its listing, so it’s already ticked. On the next step you can tick more <%= _sel === 'room' ? 'rooms' : (_sel === 'cottage' ? 'cottages' : 'venues') %> for the same booking. <a href="<%= browseFor[_sel] || '/portal' %>">Go back to browse</a> to book something else.</span></p>
             <% } %>
             <input type="hidden" name="reservation_type" id="reservationType" value="<%= old.reservation_type || filters.type || '' %>" required />
           </div>
@@ -140,29 +167,12 @@
             <p class="wiz-step-lede" id="step2Lede">Choose your option and dates. The summary updates as you go.</p>
             <%# Selected room / cottage / venue: real photo (if any), capacity and rate unit — filled by the script %>
             <div class="sel-item" id="itemCard" hidden aria-live="polite"></div>
-            <% if (lockedSelection) { %><p class="lock-note lock-note--step2"><i class="fas fa-lock" aria-hidden="true"></i><span>Locked to your chosen listing. <a href="<%= browseFor[_sel] || '/portal' %>">Go back to browse</a> to pick a different one.</span></p><% } %>
+            <% if (lockedSelection) { %><p class="lock-note lock-note--step2"><i class="fas fa-circle-check" aria-hidden="true"></i><span><%= selectedItem.name %> is ticked. Tick more below if you need them.</span></p><% } %>
             <div class="mb-4"></div>
 
             <!-- ── Room fields (room type only) ── -->
             <div id="roomFields" style="display:none;">
-              <div class="mb-3">
-                <label class="form-label" for="roomSelect">Room</label>
-                <select name="item_id" id="roomSelect" class="form-select" <%- lockedSelection ? 'data-locked="1"' : '' %>>
-                  <option value="">Choose a room</option>
-                  <% for (const r of rooms) { %>
-                  <option value="<%= r.id %>"
-                    data-price="<%= r.price %>"
-                    data-name="<%= r.name %>"
-                    data-type="<%= r.type_name %>"
-                    data-cap="<%= r.capacity %>"
-                    data-images="<%= encodeURIComponent(JSON.stringify(r.imagesList || [])) %>"
-                    data-blocked="<%= _blk(r) %>"
-                    <%= String(filters.item_id) === String(r.id) ? 'selected' : '' %>>
-                    <%= r.name %> · sleeps <%= r.capacity %> · <%= formatPrice(r.price) %> / night
-                  </option>
-                  <% } %>
-                </select>
-              </div>
+              <div class="mb-3"><%- checklist('room') %></div>
               <div class="row g-3">
                 <div class="col-6">
                   <label class="form-label" for="checkInDate">Check-in</label>
@@ -184,23 +194,7 @@
               The pre-submit handler copies the active values into canonical reservation fields.
             %>
             <div id="cottageFields" style="display:none;">
-              <div class="mb-3">
-                <label class="form-label" for="cottageSelect">Cottage</label>
-                <select name="cottage_item_id" id="cottageSelect" class="form-select" <%- lockedSelection ? 'data-locked="1"' : '' %>>
-                  <option value="">Choose a cottage</option>
-                  <% for (const c of cottages) { %>
-                  <option value="<%= c.id %>"
-                    data-price="<%= c.price %>"
-                    data-name="<%= c.name %>"
-                    data-cap="<%= c.capacity %>"
-                    data-images="<%= encodeURIComponent(JSON.stringify(c.imagesList || [])) %>"
-                    data-blocked="<%= _blk(c) %>"
-                    <%= String(filters.item_id) === String(c.id) ? 'selected' : '' %>>
-                    <%= c.name %> · up to <%= c.capacity %> guests · <%= formatPrice(c.price) %> per booking
-                  </option>
-                  <% } %>
-                </select>
-              </div>
+              <div class="mb-3"><%- checklist('cottage') %></div>
               <div class="row g-3">
                 <div class="col-12 col-sm-4">
                   <label class="form-label" for="cottageDate">Date</label>
@@ -223,10 +217,12 @@
 
             <!-- ── Venue / Event fields ── -->
             <div id="venueFields" style="display:none;">
+              <%# Venue bookings: a checklist. Event bookings: one optional venue (below). %>
+              <div class="mb-3" id="venueListGroup"><%- checklist('venue') %></div>
               <div class="mb-3" id="venueGroup">
                 <label class="form-label" for="venueSelect"><span id="venueLabel">Venue</span> <span class="opt" id="venueOpt">(optional, adds the venue fee)</span></label>
-                <%# Venue uses venue_item_id to avoid colliding with roomSelect's item_id %>
-                <select name="venue_item_id" id="venueSelect" class="form-select" <%- lockedSelection ? 'data-locked="1"' : '' %>>
+                <%# Venue uses venue_item_id to avoid colliding with the canonical item_id %>
+                <select name="venue_item_id" id="venueSelect" class="form-select">
                   <option value="">No venue</option>
                   <% for (const v of venues) { %>
                   <option value="<%= v.id %>" data-price="<%= v.price %>" data-name="<%= v.name %>" data-cap="<%= v.capacity %>"
@@ -484,6 +480,7 @@
 </div>
 
 <script src="/js/br-datepicker.js"></script>
+<script src="/js/item-checklist.js"></script>
 <script>
 (function () {
   'use strict';
@@ -496,6 +493,7 @@
 
   /* ── State ─────────────────────────────────────────────────────────────── */
   var currentStep      = 1;
+  var pickers          = null;   // date pickers, built near the end
   var selectedAddons   = {};   // key: addonName → price
   var removedDefaults  = {};   // key: incName → true  (defaults the user removed)
   var customInclusions = [];   // [{name, price:0}] guest requests, noted for staff
@@ -643,28 +641,69 @@
     });
   });
 
-  // Locked item selects: revert any attempt to change them, keeping the
-  // pre-chosen value (which still posts because the select stays enabled).
-  ['roomSelect','cottageSelect','venueSelect'].forEach(function (id) {
-    var sel = document.getElementById(id);
-    if (!sel || !sel.hasAttribute('data-locked')) return;
-    var lockedValue = sel.value;
-    if (!lockedValue) return;   // only the type's own list carries the chosen item
-    sel.classList.add('is-locked-select');
-    sel.setAttribute('aria-readonly', 'true');
-    // Show the choice as a locked card (renderItemCard) instead of a dropdown that looks changeable;
-    // the hidden select still posts the value.
-    var box = sel.closest('.mb-3');
-    if (box) box.hidden = true;
-    sel.addEventListener('mousedown', function (e) { e.preventDefault(); });  // block dropdown open
-    sel.addEventListener('change', function () {
-      if (this.value !== lockedValue) {
-        this.value = lockedValue;
-        this.dispatchEvent(new Event('input', { bubbles: true }));
-      }
+  /* ── Checklists: rooms, cottages and venues (one booking = one type, one or more items) ── */
+  function listFor(t) { return (t === 'room' || t === 'cottage' || t === 'venue') ? document.getElementById(t + 'List') : null; }
+  function picked(t) { var l = listFor(t || resTypeInput.value); return l ? ItemChecklist.checked(l) : []; }
+  function namesOf(items) { return items.map(function (it) { return it.name; }).join(', '); }
+  function capOf(items) { return items.reduce(function (s, it) { return s + it.cap; }, 0); }
+  // The event's one venue (dropdown) in the same shape as a checklist item.
+  function selItem(sel) {
+    var o = selOpt(sel);
+    if (!o || !o.value) return null;
+    var imgs = [], blk = [];
+    try { imgs = JSON.parse(decodeURIComponent(o.dataset.images || '%5B%5D')); } catch (e) { imgs = []; }
+    try { blk = JSON.parse(o.getAttribute('data-blocked') || '[]'); } catch (e) { blk = []; }
+    return { id: o.value, name: o.dataset.name || o.text, price: parseFloat(o.dataset.price || 0) || 0, cap: parseInt(o.dataset.cap || '0', 10) || 0, images: imgs, blocked: blk };
+  }
+  // What the current booking type holds: the ticked items, or the event's venue.
+  function itemsForType() {
+    var t = resTypeInput.value;
+    if (t === 'event') { var v = selItem(document.getElementById('venueSelect')); return v ? [v] : []; }
+    return picked(t);
+  }
+  function syncCounts() {
+    ['room', 'cottage', 'venue'].forEach(function (k) {
+      var l = listFor(k), box = document.getElementById(k + 'ListCount');
+      if (!l || !box) return;
+      var p = ItemChecklist.checked(l), cap = capOf(p);
+      box.textContent = p.length ? p.length + ' selected · fits ' + cap + ' guest' + (cap === 1 ? '' : 's') + ' together' : '';
     });
-    sel.addEventListener('keydown', function (e) { if (e.key !== 'Tab') e.preventDefault(); });
+  }
+  function onItemsChanged() {
+    syncCounts();
+    recalcTotal();
+    renderGalleryForType();
+    updateCapHint();
+    setPickerBlocked();
+  }
+  document.querySelectorAll('.item-checklist input[data-item]').forEach(function (cb) {
+    cb.addEventListener('change', function () {
+      var fs = cb.closest('fieldset'), err = fs && fs.nextElementSibling;
+      if (err && err.classList.contains('field-error')) err.remove();
+      if (fs) fs.querySelectorAll('[aria-invalid="true"]').forEach(function (f) { f.removeAttribute('aria-invalid'); f.classList.remove('is-invalid'); });
+      onItemsChanged();
+    });
   });
+  // Items already booked for the chosen date(s) are greyed out (asked from the server, which checks
+  // again on submit). A ticked item that turns out to be booked is unticked, with a message.
+  function refreshAvailability() {
+    var t = resTypeInput.value, l = listFor(t);
+    if (!l) return;
+    var q = null;
+    if (t === 'room') {
+      if (checkIn.value && checkOut.value && checkOut.value >= checkIn.value) q = { type: t, check_in_date: checkIn.value, check_out_date: checkOut.value };
+    } else {
+      var dEl = t === 'cottage' ? cottageDateEl : document.getElementById('eventDate');
+      var sEl = t === 'cottage' ? cottageStartEl : document.getElementById('eventStartTime');
+      var eEl = t === 'cottage' ? cottageEndEl : document.getElementById('eventEndTime');
+      if (dEl && dEl.value) q = { type: t, check_in_date: dEl.value, check_out_date: dEl.value, start_time: (sEl && sEl.value) || '', end_time: (eEl && eEl.value) || '' };
+    }
+    if (!q) { ItemChecklist.markBooked(l, []); return; }
+    ItemChecklist.refresh(l, '/portal/book/availability?' + new URLSearchParams(q).toString(), function (dropped) {
+      if (dropped.length) notify(dropped.join(', ') + (dropped.length === 1 ? ' is' : ' are') + ' already booked for this time, so ' + (dropped.length === 1 ? 'it was' : 'they were') + ' unticked.', 'warning');
+      onItemsChanged();
+    });
+  }
 
   nextStep1Btn.addEventListener('click', function () {
     if (!resTypeInput.value) {
@@ -696,29 +735,19 @@
     var vOpt = document.getElementById('venueOpt'), pOpt = document.getElementById('packageOpt');
     if (vOpt) vOpt.style.display = type === 'venue' ? 'none' : '';
     if (pOpt) pOpt.style.display = type === 'event' ? 'none' : '';
-    var pg = document.getElementById('packageGroup'), vg = document.getElementById('venueGroup');
-    if (pg && vg && pg.parentNode === vg.parentNode) {
-      if (type === 'event' && vg.nextElementSibling === pg) vg.parentNode.insertBefore(pg, vg);
-      if (type === 'venue' && pg.nextElementSibling === vg) pg.parentNode.insertBefore(vg, pg);
-    }
+    // Venue bookings tick one or more venues; an event takes one optional venue from the dropdown.
+    var vlg = document.getElementById('venueListGroup'), vg = document.getElementById('venueGroup'), pg = document.getElementById('packageGroup');
+    if (vlg) vlg.hidden = type !== 'venue';
+    if (vg) vg.hidden = type !== 'event';
+    if (pg && vg && pg.parentNode === vg.parentNode && type === 'event' && vg.nextElementSibling === pg) vg.parentNode.insertBefore(pg, vg);
     recalcTotal();
     renderGalleryForType();
+    syncCounts();
+    refreshAvailability();
   }
 
-  /* ── Pre-select item_id from URL ───────────────────────────────────────── */
+  /* ── The item chosen on a listing page is ticked by the server (?type=room&item_id=5) ── */
   var sp = new URLSearchParams(location.search);
-  var urlItemId = sp.get('item_id');
-  var urlType = sp.get('type');
-  if (urlItemId) {
-    var targetSel = { room: 'roomSelect', venue: 'venueSelect', cottage: 'cottageSelect' }[urlType];
-    (targetSel ? [targetSel] : ['roomSelect','venueSelect','cottageSelect']).forEach(function (selId) {
-      var sel = document.getElementById(selId);
-      if (!sel) return;
-      for (var i = 0; i < sel.options.length; i++) {
-        if (sel.options[i].value === urlItemId) { sel.selectedIndex = i; break; }
-      }
-    });
-  }
 
   /* ═══════════════════════════════════════════════════════════════════════
      INCLUSIONS PANEL
@@ -992,24 +1021,23 @@
   document.getElementById('nextStep2').addEventListener('click', function () {
     var type = resTypeInput.value;
     clearFieldErrors(document.getElementById('panel2'));
+    var firstBox = function (t) { var l = listFor(t); return (l && l.querySelector('input[data-item]:not(:disabled)')) || l; };
     if (type === 'room') {
-      var rs = document.getElementById('roomSelect');
       var ci = document.getElementById('checkInDate');
       var co = document.getElementById('checkOutDate');
-      if (!rs.value) return fieldError(rs, 'Please choose a room.');
+      if (!picked('room').length) return fieldError(firstBox('room'), 'Please tick at least one room.', listFor('room'));
       if (!ci.value) return fieldError(ci, 'Please choose a check-in date.');
       if (!checkDateMin(ci)) return;
       if (!co.value) return fieldError(co, 'Please choose a check-out date.');
       if (ci.value >= co.value) return fieldError(co, 'Check-out must be after check-in.');
       if (!checkDateMin(co)) return;
       checkAvailability();
-      if (roomConflict) return fieldError(ci, 'These nights overlap an existing booking — see the note below the dates.');
+      if (roomConflict) return fieldError(ci, roomConflict);
     } else if (type === 'cottage') {
-      var cs = document.getElementById('cottageSelect');
       var cd = document.getElementById('cottageDate');
       var cst = document.getElementById('cottageStartTime');
       var cet = document.getElementById('cottageEndTime');
-      if (!cs.value) return fieldError(cs, 'Please choose a cottage.');
+      if (!picked('cottage').length) return fieldError(firstBox('cottage'), 'Please tick at least one cottage.', listFor('cottage'));
       if (!cd.value) return fieldError(cd, 'Please choose a date.');
       if (!checkDateMin(cd)) return;
       if (!cst.value) return fieldError(cst, 'Please choose a time in.');
@@ -1022,7 +1050,7 @@
       var ed = document.getElementById('eventDate');
       var est = document.getElementById('eventStartTime');
       var eet = document.getElementById('eventEndTime');
-      if (type === 'venue' && !vs.value) return fieldError(vs, 'Please choose the venue.');
+      if (type === 'venue' && !picked('venue').length) return fieldError(firstBox('venue'), 'Please tick the venue for your event.', listFor('venue'));
       if (type === 'event' && !pkgSelect.value && !vs.value) return fieldError(pkgSelect, 'Please choose an event package.');
       if (!ed || !ed.value) return fieldError(ed, 'Please choose an event date.');
       if (!checkDateMin(ed)) return;
@@ -1038,20 +1066,24 @@
 
   var checkIn  = document.getElementById('checkInDate');
   var checkOut = document.getElementById('checkOutDate');
-  var roomSel  = document.getElementById('roomSelect');
   var totalHid = document.getElementById('totalAmount');
   var preview  = document.getElementById('roomPricePreview');
   var prevText = document.getElementById('roomPriceText');
 
+  function roomNights() {
+    return (checkIn && checkOut && checkIn.value && checkOut.value) ? Math.round((new Date(checkOut.value) - new Date(checkIn.value)) / 86400000) : 0;
+  }
+  // One room's price for the chosen dates (same rule as the server).
+  function roomLine(it) { var n = roomNights(); return n > 0 ? it.price * n : 0; }
   function calcRoomPrice() {
-    if (!roomSel || !checkIn || !checkOut) return;
-    var opt = selOpt(roomSel);
-    var price = parseFloat((opt && opt.dataset && opt.dataset.price) || 0);
-    var nights = (checkIn.value && checkOut.value) ? Math.round((new Date(checkOut.value) - new Date(checkIn.value)) / 86400000) : 0;
-    if (price > 0 && nights > 0) {
-      var total = price * nights;
+    if (!checkIn || !checkOut) return;
+    var items = picked('room'), nights = roomNights();
+    var total = items.reduce(function (s, it) { return s + roomLine(it); }, 0);
+    if (items.length && total > 0) {
       totalHid.value = total.toFixed(2);
-      prevText.innerHTML = nights + ' night' + (nights === 1 ? '' : 's') + ' × ' + fmtPrice(price) + ' = <strong>' + fmt(total) +
+      prevText.innerHTML = (items.length === 1
+        ? nights + ' night' + (nights === 1 ? '' : 's') + ' × ' + fmtPrice(items[0].price)
+        : items.length + ' rooms × ' + nights + ' night' + (nights === 1 ? '' : 's')) + ' = <strong>' + fmt(total) +
         '</strong> · downpayment ' + fmt(Math.ceil(total * downpaymentPercent / 100));
       preview.classList.remove('d-none');
     } else {
@@ -1060,12 +1092,10 @@
     }
     updateSummary();
   }
-  if (checkIn)  checkIn.addEventListener('change', calcRoomPrice);
-  if (checkOut) checkOut.addEventListener('change', calcRoomPrice);
-  if (roomSel)  roomSel.addEventListener('change', calcRoomPrice);
+  if (checkIn)  checkIn.addEventListener('change', function () { calcRoomPrice(); refreshAvailability(); });
+  if (checkOut) checkOut.addEventListener('change', function () { calcRoomPrice(); refreshAvailability(); });
 
   // ── Cottage price calc ───────────────────────────────────────────────────
-  var cottageSel     = document.getElementById('cottageSelect');
   var cottagePreview = document.getElementById('cottagePricePreview');
   var cottagePrevTxt = document.getElementById('cottagePriceText');
   var cottageDateEl  = document.getElementById('cottageDate');
@@ -1073,29 +1103,29 @@
   var cottageEndEl   = document.getElementById('cottageEndTime');
 
   function calcCottagePrice() {
-    if (!cottageSel || !cottageStartEl || !cottageEndEl) return;
-    var opt = selOpt(cottageSel);
-    var rate = parseFloat((opt && opt.dataset && opt.dataset.price) || 0);
-    // The cottage rate is the total; time in/out is kept for scheduling only.
-    var total = rate > 0 ? rate : 0;
+    if (!cottageStartEl || !cottageEndEl) return;
+    var items = picked('cottage');
+    // Each cottage's rate is its price; time in/out is kept for scheduling only.
+    var total = items.reduce(function (s, it) { return s + (it.price > 0 ? it.price : 0); }, 0);
     totalHid.value = total > 0 ? total.toFixed(2) : '';
     if (cottagePrevTxt && total > 0) {
-      cottagePrevTxt.innerHTML = 'Flat rate for this booking: <strong>' + fmt(total) +
+      cottagePrevTxt.innerHTML = (items.length === 1 ? 'Flat rate for this booking: <strong>' : items.length + ' cottages, flat rate each: <strong>') + fmt(total) +
         '</strong> · downpayment ' + fmt(Math.ceil(total * downpaymentPercent / 100)) + '. The price is the same whatever times you choose.';
     }
     if (cottagePreview) cottagePreview.classList.toggle('d-none', !(total > 0));
     updateSummary();
   }
-  if (cottageSel)    cottageSel.addEventListener('change', calcCottagePrice);
-  if (cottageDateEl) cottageDateEl.addEventListener('change', calcCottagePrice);
-  if (cottageStartEl) cottageStartEl.addEventListener('change', calcCottagePrice);
-  if (cottageEndEl)   cottageEndEl.addEventListener('change', calcCottagePrice);
+  [cottageDateEl, cottageStartEl, cottageEndEl].forEach(function (el) {
+    if (el) el.addEventListener('change', function () { calcCottagePrice(); refreshAvailability(); });
+  });
 
   var venueSel = document.getElementById('venueSelect');
   function calcVenuePrice() {
     var vo = selOpt(venueSel), po = selOpt(pkgSelect);
-    // A hall that comes with the event package is part of the package price.
-    var vPrice = vo && vo.value && vo.value !== packageHallId() ? parseFloat(vo.dataset.price || 0) : 0;
+    // Venue bookings: every ticked venue. Events: the one venue, unless the package includes its hall.
+    var vPrice = resTypeInput.value === 'venue'
+      ? picked('venue').reduce(function (s, it) { return s + it.price; }, 0)
+      : (vo && vo.value && vo.value !== packageHallId() ? parseFloat(vo.dataset.price || 0) : 0);
     var pPrice = po && po.value ? parseFloat(po.dataset.price || 0) : 0;
     // Same rule as the server: venue + package + each selected priced add-on of that package.
     var total = vPrice + pPrice + (pPrice > 0 ? getAddonTotal() : 0);
@@ -1129,7 +1159,7 @@
     venueSel.dataset.pkgLocked = hallId && hasOption ? '1' : '';
   }
   ['eventDate','eventStartTime','eventEndTime'].forEach(function (id) {
-    var el = document.getElementById(id); if (el) el.addEventListener('change', updateSummary);
+    var el = document.getElementById(id); if (el) el.addEventListener('change', function () { updateSummary(); refreshAvailability(); });
   });
 
   // One entry point: recompute the total for whatever type is selected.
@@ -1151,17 +1181,17 @@
     this.setCustomValidity(value && !contactPhonePattern.test(value) ? contactPhoneMessage : '');
   });
 
+  // The chosen place(s) and how many guests they fit together.
   function activeResource() {
-    var t = resTypeInput.value;
-    var sel = t === 'room' ? roomSel : t === 'cottage' ? cottageSel : (t === 'venue' || t === 'event') ? venueSel : null;
-    var o = selOpt(sel);
-    return o && o.value ? { name: o.dataset.name || o.text, cap: parseInt(o.dataset.cap || '0', 10) } : null;
+    var items = itemsForType();
+    if (!items.length) return null;
+    return { name: items.length === 1 ? items[0].name : 'The ' + items.length + ' places you chose', cap: capOf(items), many: items.length > 1 };
   }
   function updateCapHint() {
     var hint = document.getElementById('guestCapHint');
     if (!hint) return;
     var r = activeResource();
-    hint.textContent = r && r.cap ? r.name + ' fits up to ' + r.cap + ' guests.' : '';
+    hint.textContent = r && r.cap ? r.name + ' fit' + (r.many ? '' : 's') + ' up to ' + r.cap + ' guests' + (r.many ? ' together.' : '.') : '';
   }
   var numGuestsEl = document.getElementById('numGuests');
   if (numGuestsEl) numGuestsEl.addEventListener('input', updateSummary);
@@ -1173,7 +1203,7 @@
     if (!ng.value || !(n >= 1)) return fieldError(ng, 'Please enter the number of guests (at least 1).');
     if (n > 500) return fieldError(ng, 'Online bookings take up to 500 guests.');
     var r = activeResource();
-    if (r && r.cap && n > r.cap) return fieldError(ng, r.name + ' fits up to ' + r.cap + ' guests. Lower the number or choose a larger option.');
+    if (r && r.cap && n > r.cap) return fieldError(ng, r.name + ' fit' + (r.many ? '' : 's') + ' up to ' + r.cap + ' guests' + (r.many ? ' together' : '') + '. Lower the number, or go back and ' + (r.many ? 'tick more.' : 'choose a larger option or tick more.'));
     if (contactPhoneInput) {
       var v = contactPhoneInput.value.trim();
       if (!v) return fieldError(contactPhoneInput, 'Please enter your mobile number.');
@@ -1252,37 +1282,46 @@
       return;
     }
 
+    // Several ticked items: the heading names how many, each gets its own price line.
+    var many = function (items, one, plural) { return items.length === 1 ? items[0].name : items.length + ' ' + plural; };
     if (type === 'room') {
-      var opt = selOpt(roomSel);
+      var rooms2 = picked('room');
       var ci = (checkIn || {}).value || '', co = (checkOut || {}).value || '';
-      if (opt && opt.value) { item = opt.dataset.name || opt.text; sub = 'Room · sleeps up to ' + opt.dataset.cap; }
+      if (rooms2.length) { item = many(rooms2, 'room', 'rooms'); sub = rooms2.length === 1 ? 'Room · sleeps up to ' + rooms2[0].cap : namesOf(rooms2) + ' · sleep up to ' + capOf(rooms2) + ' together'; }
       html += item ? '<div class="sum-item"><div class="sum-item-name">' + esc(item) + '</div><div class="sum-item-sub">' + esc(sub) + '</div></div>' : row('Type', 'Room');
       if (ci) html += row('Check-in', esc(fmtDate(ci)));
       if (co) html += row('Check-out', esc(fmtDate(co)));
-      var nights2 = ci && co ? Math.round((new Date(co) - new Date(ci)) / 86400000) : 0;
-      if (opt && opt.value && opt.dataset.price) {
+      var nights2 = roomNights();
+      rooms2.forEach(function (it) {
+        var label = (rooms2.length > 1 ? esc(it.name) + ': ' : '') + fmtPrice(it.price);
         html += nights2 > 0
-          ? row(fmtPrice(opt.dataset.price) + ' × ' + nights2 + ' night' + (nights2 === 1 ? '' : 's'), fmt(parseFloat(opt.dataset.price) * nights2), 'sum-line')
-          : row('Rate', fmtPrice(opt.dataset.price) + ' / night');
-      }
+          ? row(label + ' × ' + nights2 + ' night' + (nights2 === 1 ? '' : 's'), fmt(roomLine(it)), 'sum-line')
+          : row(rooms2.length > 1 ? esc(it.name) : 'Rate', fmtPrice(it.price) + ' / night');
+      });
 
     } else if (type === 'cottage') {
-      var copt = selOpt(cottageSel);
+      var cots = picked('cottage');
       var cd2 = (cottageDateEl || {}).value || '';
       var cst2 = (cottageStartEl || {}).value || '', cet2 = (cottageEndEl || {}).value || '';
-      if (copt && copt.value) { item = copt.dataset.name || copt.text; sub = 'Cottage · up to ' + copt.dataset.cap + ' guests'; }
+      if (cots.length) { item = many(cots, 'cottage', 'cottages'); sub = cots.length === 1 ? 'Cottage · up to ' + cots[0].cap + ' guests' : namesOf(cots) + ' · up to ' + capOf(cots) + ' guests together'; }
       html += item ? '<div class="sum-item"><div class="sum-item-name">' + esc(item) + '</div><div class="sum-item-sub">' + esc(sub) + '</div></div>' : row('Type', 'Cottage');
       if (cd2) html += row('Date', esc(fmtDate(cd2)));
       if (cst2 && cet2) html += row('Time', esc(fmtTime(cst2) + ' – ' + fmtTime(cet2)));
-      if (copt && copt.value && copt.dataset.price) html += row('Flat rate (any hours)', fmt(copt.dataset.price), 'sum-line');
+      cots.forEach(function (it) { html += row(cots.length > 1 ? esc(it.name) + ' (flat rate)' : 'Flat rate (any hours)', fmt(it.price), 'sum-line'); });
 
     } else {
       var vopt = selOpt(venueSel), popt = selOpt(pkgSelect);
-      var hasPkg = popt && popt.value, hasVenue = vopt && vopt.value;
+      var vens = type === 'venue' ? picked('venue') : [];
+      var hasPkg = popt && popt.value, hasVenue = type === 'venue' ? vens.length > 0 : (vopt && vopt.value);
       if (hasPkg) { item = popt.dataset.name || popt.text; sub = 'Event package'; }
+      else if (type === 'venue' && vens.length) { item = many(vens, 'venue', 'venues'); sub = vens.length === 1 ? 'Venue' : namesOf(vens); }
       else if (hasVenue) { item = vopt.dataset.name || vopt.text; sub = 'Venue'; }
       html += item ? '<div class="sum-item"><div class="sum-item-name">' + esc(item) + '</div><div class="sum-item-sub">' + esc(sub) + '</div></div>' : row('Type', TYPE_LABEL[type] || 'Event');
-      if (hasVenue) {
+      if (type === 'venue') {
+        vens.forEach(function (it) {
+          html += hasPkg ? row('Venue', esc(it.name) + ' · ' + fmtPrice(it.price)) : row(vens.length > 1 ? esc(it.name) + ' (flat rate)' : 'Venue fee (flat rate)', fmt(it.price), 'sum-line');
+        });
+      } else if (hasVenue) {
         html += hasPkg
           ? row('Venue', esc(vopt.dataset.name || '') + ' · ' + fmtPrice(vopt.dataset.price || 0))
           : row('Venue fee (flat rate)', fmt(vopt.dataset.price || 0), 'sum-line');
@@ -1331,9 +1370,8 @@
       html += '<div class="sum-empty">Your total appears once you choose an option' + (type === 'room' ? ' and dates' : '') + '.</div>';
     }
 
-    var ao = selOpt(type === 'room' ? roomSel : type === 'cottage' ? cottageSel : venueSel);
-    var aImgs = [];
-    try { aImgs = JSON.parse(decodeURIComponent((ao && ao.value && ao.dataset.images) || '%5B%5D')); } catch (e) { aImgs = []; }
+    var firstItem = itemsForType()[0];
+    var aImgs = firstItem ? firstItem.images : [];
     if (aImgs && aImgs.length) html = '<div class="sum-photo pt-photo"><img src="' + esc(sized(aImgs[0], 800)) + '" alt="" /></div>' + html;
 
     document.getElementById('summaryContent').innerHTML = html;
@@ -1349,10 +1387,16 @@
   /* ── Availability: the selected item's booked periods (the same data the date picker shows).
      Explained next to the calendar; the server checks again when the booking is submitted. */
   var roomConflict = '', dayConflict = '';
-  function blockedOf(sel) {
-    var o = selOpt(sel);
-    if (!o || !o.value) return [];
-    try { return JSON.parse(o.getAttribute('data-blocked') || '[]'); } catch (e) { return []; }
+  // Booked periods of everything the booking holds (shown together on the date picker).
+  function blockedFor(t) {
+    var items = t === 'event' ? [selItem(venueSel)].filter(Boolean) : picked(t);
+    return items.reduce(function (all, it) { return all.concat(it.blocked || []); }, []);
+  }
+  function setPickerBlocked() {
+    if (!pickers) return;   // date pickers not built yet
+    if (pickers.room) pickers.room.setBlocked(blockedFor('room'));
+    if (pickers.cottage) pickers.cottage.setBlocked(blockedFor('cottage'));
+    if (pickers.event) pickers.event.setBlocked(blockedFor(resTypeInput.value === 'venue' ? 'venue' : 'event'));
   }
   function periodText(b, withTimes) {
     var d = b.end && b.end !== b.start ? fmtDate(b.start) + ' – ' + fmtDate(b.end) : fmtDate(b.start);
@@ -1363,33 +1407,36 @@
     roomConflict = ''; dayConflict = '';
     var t = resTypeInput.value, o, msg = '', anchor = null, ok = false;
     if (t === 'room') {
-      o = selOpt(roomSel);
+      var rooms3 = picked('room');
       var ci = checkIn && checkIn.value, co = checkOut && checkOut.value;
-      if (!o || !o.value || !ci || !co || co <= ci) return;
-      var hits = blockedOf(roomSel).filter(function (b) { return b.start < co && b.end > ci; });
-      if (!hits.length) return;
-      roomConflict = (o.dataset.name || 'This room') + ' is already booked for some of these nights. Choose other dates or another room.';
-      msg = roomConflict + ' Booked: ' + hits.map(function (b) { return periodText(b, false); }).join('; ') + '.';
+      if (!rooms3.length || !ci || !co || co <= ci) return;
+      var hitRooms = rooms3.filter(function (it) { return (it.blocked || []).some(function (b) { return b.start < co && b.end > ci; }); });
+      if (!hitRooms.length) return;
+      roomConflict = namesOf(hitRooms) + (hitRooms.length === 1 ? ' is' : ' are') + ' already booked for some of these nights. Untick ' + (hitRooms.length === 1 ? 'it' : 'them') + ' or choose other dates.';
+      msg = roomConflict;
       anchor = document.getElementById('roomCal');
     } else if (t === 'cottage' || t === 'venue' || t === 'event') {
-      var sel = t === 'cottage' ? cottageSel : venueSel;
       var dEl = t === 'cottage' ? cottageDateEl : document.getElementById('eventDate');
       var sEl = t === 'cottage' ? cottageStartEl : document.getElementById('eventStartTime');
       var eEl = t === 'cottage' ? cottageEndEl : document.getElementById('eventEndTime');
-      o = selOpt(sel);
-      if (!o || !o.value || !dEl || !dEl.value) return;
+      var places = itemsForType();
+      if (!places.length || !dEl || !dEl.value) return;
       var d = dEl.value, st = sEl ? sEl.value : '', en = eEl ? eEl.value : '';
-      var same = blockedOf(sel).filter(function (b) { return b.start <= d && d <= (b.end || b.start); });
-      if (!same.length) return;
-      // Same rule as the server: no times on either side means the whole day overlaps.
-      var clash = same.filter(function (b) { return !(b.from && b.to) || !(st && en) || (b.from < en && b.to > st); });
-      var list = same.map(function (b) { return b.from && b.to ? fmtTime(b.from) + ' – ' + fmtTime(b.to) : 'the whole day'; }).join(', ');
-      if (clash.length) {
-        dayConflict = (o.dataset.name || 'This place') + ' is already booked on ' + fmtDate(d) + ' (' + list + '). Choose hours that don’t overlap, or another date.';
+      var clashes = [], others = [];
+      places.forEach(function (it) {
+        var same = (it.blocked || []).filter(function (b) { return b.start <= d && d <= (b.end || b.start); });
+        if (!same.length) return;
+        // Same rule as the server: no times on either side means the whole day overlaps.
+        var clash = same.filter(function (b) { return !(b.from && b.to) || !(st && en) || (b.from < en && b.to > st); });
+        var list = same.map(function (b) { return b.from && b.to ? fmtTime(b.from) + ' – ' + fmtTime(b.to) : 'the whole day'; }).join(', ');
+        (clash.length ? clashes : others).push(it.name + ' (' + list + ')');
+      });
+      if (clashes.length) {
+        dayConflict = clashes.join('; ') + (clashes.length === 1 ? ' is' : ' are') + ' already booked on ' + fmtDate(d) + '. Choose hours that don’t overlap, another date, or untick ' + (clashes.length === 1 ? 'it.' : 'them.');
         msg = dayConflict;
-      } else {
+      } else if (others.length) {
         ok = true;
-        msg = (o.dataset.name || 'This place') + ' has other bookings on ' + fmtDate(d) + ' (' + list + '). Your hours don’t overlap them.';
+        msg = others.join('; ') + ' — other bookings on ' + fmtDate(d) + '. Your hours don’t overlap them.';
       }
       anchor = document.getElementById(t === 'cottage' ? 'cottageCal' : 'eventCal');
     }
@@ -1404,45 +1451,39 @@
   var galleryWrap   = document.getElementById('itemGallery');
   var galleryThumbs = document.getElementById('itemGalleryThumbs');
   var itemCard = document.getElementById('itemCard');
-  function renderItemCard(selectEl, imgs) {
+  // The chosen place(s): first one's photo, names, combined capacity and rate.
+  function renderItemCard(items) {
     if (!itemCard) return;
-    var opt = selOpt(selectEl);
-    if (!opt || !opt.value) { itemCard.hidden = true; itemCard.innerHTML = ''; return; }
-    var t = resTypeInput.value, cap = opt.dataset.cap;
-    var photo = imgs && imgs.length
-      ? '<img src="' + esc(sized(imgs[0], 320)) + '" alt="' + esc(opt.dataset.name || '') + '" />'
+    if (!items.length) { itemCard.hidden = true; itemCard.innerHTML = ''; return; }
+    var t = resTypeInput.value, first = items[0], cap = capOf(items), imgs = first.images || [];
+    var photo = imgs.length
+      ? '<img src="' + esc(sized(imgs[0], 320)) + '" alt="' + esc(first.name) + '" />'
       : '<div class="photo-pending"><i class="far fa-image" aria-hidden="true"></i>Photos coming soon</div>';
+    var unit = t === 'room' ? 'per night' : 'per booking';
+    var rate = t === 'event' && first.id === packageHallId() ? '<strong>Included in the package</strong>'
+      : items.length === 1 ? '<strong>' + fmtPrice(first.price) + '</strong> ' + unit
+      : 'each at its own rate ' + unit;
     itemCard.innerHTML = '<div class="sel-item-photo pt-photo">' + photo + '</div>' +
-      '<div class="sel-item-body"><p class="sel-item-name">' + esc(opt.dataset.name || opt.text) + '</p>' +
-      '<p class="sel-item-facts">' + (cap ? (t === 'room' ? 'Sleeps ' + esc(cap) : 'Up to ' + esc(cap) + ' guests') + ' · ' : '') +
-      (t === 'event' && opt.value === packageHallId() ? '<strong>Included in the package</strong>' : '<strong>' + fmtPrice(opt.dataset.price) + '</strong> ' + (t === 'room' ? 'per night' : 'per booking')) + '</p>' +
-      (t === 'cottage' ? '<p class="pt-meta mb-0">Flat rate — the same whatever times you choose.</p>' : '') + '</div>' +
-      (selectEl.classList.contains('is-locked-select') ? '<span class="sel-item-lock"><i class="fas fa-lock" aria-hidden="true"></i>Locked</span>' : '');
-    itemCard.classList.toggle('is-locked', selectEl.classList.contains('is-locked-select'));
+      '<div class="sel-item-body"><p class="sel-item-name">' + esc(items.length === 1 ? first.name : namesOf(items)) + '</p>' +
+      '<p class="sel-item-facts">' + (cap ? (t === 'room' ? 'Sleeps ' + cap : 'Up to ' + cap + ' guests') + (items.length > 1 ? ' together' : '') + ' · ' : '') + rate + '</p>' +
+      (t === 'cottage' ? '<p class="pt-meta mb-0">Flat rate — the same whatever times you choose.</p>' : '') + '</div>';
     itemCard.hidden = false;
   }
-  function renderGallery(selectEl) {
+  function renderGallery() {
     if (!galleryWrap || !galleryThumbs) return;
-    var opt = selOpt(selectEl);
-    var imgs = [];
-    try { imgs = JSON.parse(decodeURIComponent((opt && opt.value && opt.dataset && opt.dataset.images) || '%5B%5D')); } catch (e) { imgs = []; }
-    renderItemCard(selectEl, imgs);
+    var items = itemsForType(), first = items[0];
+    var imgs = first ? (first.images || []) : [];
+    renderItemCard(items);
     if (!imgs || imgs.length < 2) { galleryWrap.classList.add('d-none'); galleryThumbs.innerHTML = ''; return; }
-    var name = opt.dataset.name || '';
+    var name = first.name || '';
     galleryThumbs.innerHTML = imgs.map(function (src, i) {
       return '<button type="button" data-book-photo="' + esc(src) + '" aria-label="Enlarge photo ' + (i + 1) + ' of ' + esc(name) + '">' +
         '<img src="' + esc(sized(src, 320)) + '" alt="" loading="lazy" /></button>';
     }).join('');
     galleryWrap.classList.remove('d-none');
   }
-  function renderGalleryForType() {
-    var t = resTypeInput.value;
-    renderGallery(t === 'room' ? roomSel : t === 'cottage' ? cottageSel : (t === 'venue' || t === 'event') ? venueSel : null);
-  }
-  ['roomSelect','cottageSelect','venueSelect'].forEach(function (id) {
-    var sel = document.getElementById(id);
-    if (sel) sel.addEventListener('change', function () { renderGallery(sel); updateCapHint(); });
-  });
+  function renderGalleryForType() { renderGallery(); }
+  if (venueSel) venueSel.addEventListener('change', function () { renderGallery(); updateCapHint(); setPickerBlocked(); });
   document.addEventListener('click', function (e) {
     var b = e.target.closest('[data-book-photo]');
     if (b) openBookLightbox(b.getAttribute('data-book-photo'));
@@ -1473,12 +1514,13 @@
 
   // Keep entries if the server sends the guest back with an error (e.g. dates just taken).
   var DRAFT_KEY = 'br-book-draft';
-  var DRAFT_FIELDS = ['reservationType','roomSelect','checkInDate','checkOutDate','cottageSelect','cottageDate','cottageStartTime','cottageEndTime',
+  var DRAFT_FIELDS = ['reservationType','checkInDate','checkOutDate','cottageDate','cottageStartTime','cottageEndTime',
                       'venueSelect','packageSelect','eventDate','eventStartTime','eventEndTime','numGuests','contactPhone','specialRequests'];
   function saveDraft() {
     try {
       var d = {};
       DRAFT_FIELDS.forEach(function (id) { var el = document.getElementById(id); if (el) d[id] = el.value; });
+      d.items = picked(resTypeInput.value).map(function (it) { return it.id; });
       var m = document.querySelector('.pay-card input:checked'); d.payment_method = m ? m.value : '';
       sessionStorage.setItem(DRAFT_KEY, JSON.stringify(d));
     } catch (e) { /* storage unavailable */ }
@@ -1517,15 +1559,19 @@
       sr.value = (sr.value ? sr.value.trim() + '\n' : '') + notes.join('\n');
     }
 
+    // The ticked rooms / cottages / venues post as item_ids[] (the checkboxes themselves have no name).
+    form.querySelectorAll('input[type=hidden][name="item_ids[]"]').forEach(function (el) { el.remove(); });
+    picked(type).forEach(function (it) {
+      var h = document.createElement('input'); h.type = 'hidden'; h.name = 'item_ids[]'; h.value = it.id; form.appendChild(h);
+    });
+
     if (type === 'room') {
       disableWithin('cottageFields');
       disableWithin('venueFields');
     } else if (type === 'cottage') {
-      var cs = document.getElementById('cottageSelect');
       var cd = document.getElementById('cottageDate');
       var cst = document.getElementById('cottageStartTime');
       var cet = document.getElementById('cottageEndTime');
-      setHidden('item_id',        cs ? cs.value : '');
       setHidden('check_in_date',  cd ? cd.value : '');
       setHidden('start_time',     cst ? cst.value : '');
       setHidden('end_time',       cet ? cet.value : '');
@@ -1535,7 +1581,7 @@
     } else if (type === 'venue' || type === 'event') {
       var vs = document.getElementById('venueSelect');
       var ed = document.getElementById('eventDate');
-      setHidden('item_id',     vs ? vs.value : '');
+      setHidden('item_id',     type === 'event' && vs ? vs.value : '');
       setHidden('event_date',  ed ? ed.value : '');
       if (vs) vs.disabled = true;
       disableWithin('roomFields');
@@ -1632,6 +1678,10 @@
   if (flashError && draft && !sp.get('type') && !sp.get('item_id')) {
     // Server sent us back with an error: restore what the guest entered.
     DRAFT_FIELDS.forEach(function (id) { var el = document.getElementById(id); if (el && draft[id] != null) el.value = draft[id]; });
+    var draftList = listFor(draft.reservationType);
+    if (draftList && Array.isArray(draft.items)) {
+      draftList.querySelectorAll('input[data-item]').forEach(function (cb) { cb.checked = draft.items.indexOf(cb.value) !== -1; });
+    }
     if (draft.payment_method) {
       var r = document.querySelector('.pay-card input[value="' + draft.payment_method + '"]');
       if (r) { r.checked = true; r.dispatchEvent(new Event('change')); }
@@ -1641,21 +1691,19 @@
   try { sessionStorage.removeItem(DRAFT_KEY); } catch (e) {}
 
   /* ── Date pickers: write into the native date inputs (names / ids unchanged) ── */
-  var pickers = {};
+  // Booked days shown are those of the ticked item(s) — tick first, then pick dates.
+  pickers = {};
   if (window.BrDatePicker) {
     pickers.room = BrDatePicker.create(document.getElementById('roomCal'), {
-      start: checkIn, end: checkOut, nightly: true, blocked: blockedOf(roomSel), min: today
+      start: checkIn, end: checkOut, nightly: true, blocked: blockedFor('room'), min: today
     });
     pickers.cottage = BrDatePicker.create(document.getElementById('cottageCal'), {
-      start: cottageDateEl, blocked: blockedOf(cottageSel), min: today
+      start: cottageDateEl, blocked: blockedFor('cottage'), min: today
     });
     pickers.event = BrDatePicker.create(document.getElementById('eventCal'), {
-      start: document.getElementById('eventDate'), blocked: blockedOf(venueSel), min: today,
+      start: document.getElementById('eventDate'), blocked: blockedFor(resTypeInput.value === 'venue' ? 'venue' : 'event'), min: today,
       note: 'Event packages on their own aren’t tied to one room; booked days shown are for the venue you choose.'
     });
-    if (roomSel) roomSel.addEventListener('change', function () { if (pickers.room) pickers.room.setBlocked(blockedOf(roomSel)); });
-    if (cottageSel) cottageSel.addEventListener('change', function () { if (pickers.cottage) pickers.cottage.setBlocked(blockedOf(cottageSel)); });
-    if (venueSel) venueSel.addEventListener('change', function () { if (pickers.event) pickers.event.setBlocked(blockedOf(venueSel)); });
   }
   ['cottageStartTime', 'cottageEndTime'].forEach(function (id) { var el = document.getElementById(id); if (el) el.addEventListener('change', checkAvailability); });
 

@@ -25,6 +25,7 @@ const { sendPasswordChanged } = require('../../../utils/accountEmails');
 const { bankAccounts, readyMethods } = require('../../../utils/paymentAccounts');
 const { guestBookingOn } = require('../../../utils/listingControls');
 const { uniqueCatalogRows, imageExists, withExistingPhotos, photosFirst } = require('../../../utils/catalog');
+const bookingItems = require('../../../utils/bookingItems');
 
 const router = express.Router();
 
@@ -52,41 +53,13 @@ const proofUpload = multer({
 
 const STAFF_ROLES = ['admin','staff'];
 const BOOKABLE_RESOURCE_STATUSES = new Set(['available', 'reserved', 'occupied', 'cleaning']);
-async function activeItemReservations(itemType) {
-  return await db.prepare(`
-    SELECT ri.item_id, r.reservation_type, r.check_in_date, r.check_out_date,
-           r.event_date, r.start_time, r.end_time
-    FROM reservation_items ri
-    JOIN reservations r ON r.id = ri.reservation_id
-    WHERE ri.item_type = ?
-      AND r.status NOT IN ('cancelled', 'rejected', 'completed', 'no_show', 'checked_out')
-  `).all(itemType);
-}
-
-function reservationOverlaps(itemType, reservation, requested) {
-  if (itemType === 'room') {
-    return Boolean(
-      requested.checkIn && requested.checkOut &&
-      reservation.check_in_date && reservation.check_out_date &&
-      reservation.check_in_date < requested.checkOut &&
-      reservation.check_out_date > requested.checkIn
-    );
-  }
-
-  const reservationDate = itemType === 'venue' ? reservation.event_date : reservation.check_in_date;
-  if (!requested.date || reservationDate !== requested.date) return false;
-  if (!requested.startTime || !requested.endTime ||
-      !reservation.start_time || !reservation.end_time) return true;
-  return reservation.start_time < requested.endTime &&
-    reservation.end_time > requested.startTime;
-}
-
+// Items of this type booked during the requested schedule (same rules as the booking itself).
+// requested: { checkIn, checkOut } for rooms, { date, startTime?, endTime? } otherwise.
 async function unavailableItemIds(itemType, requested) {
-  const unavailable = new Set();
-  for (const reservation of await activeItemReservations(itemType)) {
-    if (reservationOverlaps(itemType, reservation, requested)) unavailable.add(reservation.item_id);
-  }
-  return unavailable;
+  const schedule = itemType === 'room'
+    ? { check_in_date: requested.checkIn, check_out_date: requested.checkOut, start_time: requested.startTime || null, end_time: requested.endTime || null }
+    : { check_in_date: requested.date, check_out_date: requested.date, start_time: requested.startTime || null, end_time: requested.endTime || null };
+  return new Set(await bookingItems.bookedItemIds(itemType, schedule));
 }
 
 async function resourceDetails(reservationType, itemId) {
@@ -98,13 +71,6 @@ async function resourceDetails(reservationType, itemId) {
   }[reservationType];
   if (!table || !Number.isInteger(itemId) || itemId < 1) return null;
   return (await db.prepare(`SELECT id, name, price, capacity, status, is_active, guest_booking FROM ${table} WHERE id = ?`).get(itemId)) || null;
-}
-
-async function resourceConflict(reservationType, itemId, requested) {
-  const itemType = reservationType === 'event' ? 'venue' : reservationType;
-  return (await activeItemReservations(itemType)).some(reservation =>
-    reservation.item_id === itemId && reservationOverlaps(itemType, reservation, requested)
-  );
 }
 
 function removeUploadedProof(file) {
@@ -233,24 +199,20 @@ async function packageHallId(pkgId) {
   return hall ? hall.item_id : null;
 }
 
-async function calculateServerTotal(reservation_type, roomId, venueId, pkgId, ciDate, coDate, startTime, endTime, selectedInclusions = []) {
+/**
+ * The booking total from catalogue prices (never from the form).
+ * Rooms, cottages and venues: the sum of each chosen item's price for the schedule
+ * (src/utils/bookingItems.js linePrice). Events: venue (unless the package includes it) + package + add-ons.
+ */
+async function calculateServerTotal(reservation_type, itemRows, venueId, pkgId, ciDate, coDate, startTime, endTime, selectedInclusions = []) {
   let total = 0;
-  if (reservation_type === 'room' && roomId) {
-    const room = await db.prepare('SELECT price FROM rooms WHERE id = ?').get(roomId);
-    if (room && ciDate && coDate) {
-      const nights = Math.ceil((new Date(coDate) - new Date(ciDate)) / 86400000);
-      total = (room.price || 0) * Math.max(nights, 1);
-    } else if (room) {
-      total = room.price || 0;
+  const schedule = { check_in_date: ciDate, check_out_date: coDate, start_time: startTime, end_time: endTime };
+  if (reservation_type === 'room' || reservation_type === 'venue') {
+    for (const row of itemRows) total += bookingItems.linePrice(reservation_type, row, schedule);
+  } else if (reservation_type === 'cottage') {
+    if (validateCottageTimeRange(startTime, endTime)) {
+      for (const row of itemRows) total += calculateCottageTotal(row.price);
     }
-  } else if (reservation_type === 'venue' && venueId) {
-    const venue = await db.prepare('SELECT price FROM venues WHERE id = ?').get(venueId);
-    total = venue ? (venue.price || 0) : 0;
-  } else if (reservation_type === 'cottage' && roomId) {
-    const cottage = await db.prepare('SELECT price FROM cottages WHERE id = ?').get(roomId);
-    total = cottage && validateCottageTimeRange(startTime, endTime)
-      ? calculateCottageTotal(cottage.price)
-      : 0;
   } else if (reservation_type === 'event' && venueId) {
     // A hall that comes with the package is part of the package price.
     const venue = await db.prepare('SELECT price FROM venues WHERE id = ?').get(venueId);
@@ -400,6 +362,25 @@ router.get('/cottages', requireCustomerOrGuest, async (req, res) => {
   res.render('portal/cottages', { title: 'Browse Cottages – Balai-Reserve', layout: 'layouts/portal', cottages, filters: { date, guests, sort, max_price, start_time: okTimes ? start_time : '', end_time: okTimes ? end_time : '' } });
 });
 
+// GET /portal/book/availability?type=room&check_in_date=…&check_out_date=…&start_time=…&end_time=…
+// Ids of the rooms / cottages / venues already booked for that schedule, so the booking checklist can
+// grey them out. Only ids: no names or booking details of other guests. POST /book checks again.
+router.get('/book/availability', requireCustomer, async (req, res) => {
+  const q = (k) => (typeof req.query[k] === 'string' ? req.query[k].trim() : '');
+  const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v));
+  const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  const type = q('type');
+  const s = {
+    check_in_date: q('check_in_date'), check_out_date: q('check_out_date') || q('check_in_date'),
+    start_time: q('start_time') || null, end_time: q('end_time') || null,
+  };
+  if (!bookingItems.RESOURCE_TABLES[type] || !isDate(s.check_in_date) || !isDate(s.check_out_date)
+      || (s.start_time && !isTime(s.start_time)) || (s.end_time && !isTime(s.end_time))) {
+    return res.json({ booked: [] });
+  }
+  res.set('Cache-Control', 'no-store').json({ booked: await bookingItems.bookedItemIds(type, s) });
+});
+
 router.get('/book', requireCustomer, async (req, res) => {
   const { type = '', item_id = '', package_id = '', checkin = '', checkout = '', date = '', start_time = '', end_time = '', guests = '' } = req.query;
   if (!res.locals.guestBookingOn) { req.session.flash = { info: ADMIN_ONLY_NOTE }; return res.redirect('/portal/inquire'); }
@@ -456,14 +437,10 @@ router.post('/book',
   requireVerifiedEmail,
   [
     body('reservation_type').isIn(['room','venue','event','cottage']).withMessage('Please select what you want to book.'),
-    body('item_id').custom((value, { req: r }) => {
-      const needsResource = ['room','venue','cottage'].includes(r.body.reservation_type);
-      if (needsResource && !/^[1-9]\d*$/.test(String(value || ''))) {
-        throw new Error('Please select a valid room, venue, or cottage.');
-      }
-      if (value && !/^[1-9]\d*$/.test(String(value))) {
-        throw new Error('Please select a valid room, venue, or cottage.');
-      }
+    // Room, cottage and venue bookings send the ticked items as item_ids[] (checked in the handler);
+    // an event booking may send one venue as item_id.
+    body('item_id').custom((value) => {
+      if (value && !/^[1-9]\d*$/.test(String(value))) throw new Error('Please select a valid venue.');
       return true;
     }),
     body('num_guests').isInt({ min: 1, max: 500 }).withMessage('Number of guests must be between 1 and 500.'),
@@ -552,8 +529,9 @@ router.post('/book',
       } catch { /* skip */ }
     }
 
-    const roomId     = item_id    ? parseInt(item_id,    10) : null;
-    let   venueId    = item_id    ? parseInt(item_id,    10) : null;
+    const isMulti    = ['room','cottage','venue'].includes(reservation_type);
+    const itemIds    = isMulti ? bookingItems.parseIdList(req.body.item_ids ?? req.body['item_ids[]']) : [];
+    let   venueId    = !isMulti && item_id ? parseInt(item_id, 10) : null;
     const pkgId      = package_id ? parseInt(package_id, 10) : null;
     const guestCount = parseInt(num_guests, 10) || 1;
     const ciDate     = (check_in_date  || '').trim() || null;
@@ -563,22 +541,32 @@ router.post('/book',
     const enTime     = (end_time       || '').trim() || null;
     const notes      = (special_requests || '').trim() || null;
     const pmMethod   = (payment_method || 'gcash').trim();
+    const noun       = { room: 'room', cottage: 'cottage', venue: 'venue' }[reservation_type] || 'option';
+
+    if (isMulti && !itemIds.length) {
+      req.session.flash = { error: `Please choose at least one ${noun}.` };
+      return res.redirect('/portal/book');
+    }
 
     // An event package that includes a function hall is always held there, whatever the form sent.
     const pkgPlaces = reservation_type === 'event' && pkgId ? ((await loadPlaces([pkgId])).get(pkgId) || []) : [];
     const pkgHall = pkgPlaces.find(pl => pl.item_type === 'venue');
     if (pkgHall) venueId = pkgHall.item_id;
 
-    let itemId = null;
-    if (['room','cottage'].includes(reservation_type))   itemId = roomId;
-    if (['venue','event'].includes(reservation_type))    itemId = venueId;
-
-    const resource = await resourceDetails(reservation_type, itemId);
+    // The chosen rooms / cottages / venues (room, cottage and venue bookings), or the event's one venue.
+    const itemType = reservation_type === 'event' ? 'venue' : reservation_type;
+    const loadChosen = async () => isMulti
+      ? bookingItems.loadItems(itemType, itemIds)
+      : (venueId != null ? [await resourceDetails('event', venueId)].filter(Boolean) : []);
+    const chosen = await loadChosen();
+    const usable = (row) => row && Number(row.is_active) === 1 && BOOKABLE_RESOURCE_STATUSES.has(row.status);
+    const chosenText = (rows) => rows.map(r => r.name).join(', ');
 
     // Admin-only listings, online booking off, and payment methods the resort hasn't set up are refused
     // here too, not only hidden in the form.
     const chosenPackage = pkgId ? await db.prepare('SELECT guest_booking FROM event_packages WHERE id = ?').get(pkgId) : null;
-    if (!res.locals.guestBookingOn || (resource && !pkgHall && Number(resource.guest_booking) === 0) || (chosenPackage && Number(chosenPackage.guest_booking) === 0)) {
+    const adminOnly = chosen.some(r => Number(r.guest_booking) === 0) && !pkgHall;
+    if (!res.locals.guestBookingOn || adminOnly || (chosenPackage && Number(chosenPackage.guest_booking) === 0)) {
       req.session.flash = { info: ADMIN_ONLY_NOTE };
       return res.redirect('/portal/inquire');
     }
@@ -586,17 +574,24 @@ router.post('/book',
       req.session.flash = { error: 'That payment method isn’t available. Please choose another one.' };
       return res.redirect('/portal/book');
     }
-    const requiresResource = reservation_type !== 'event' || itemId != null;
-    if (requiresResource && (!resource || !resource.is_active || !BOOKABLE_RESOURCE_STATUSES.has(resource.status))) {
-      req.session.flash = { error: 'That selection is no longer available. Please choose another option.' };
+    const requiresResource = reservation_type !== 'event' || venueId != null;
+    const missing = isMulti ? itemIds.length - chosen.filter(usable).length : (requiresResource && !usable(chosen[0]) ? 1 : 0);
+    if (missing > 0) {
+      req.session.flash = { error: isMulti && itemIds.length > 1
+        ? `${missing === 1 ? 'One of your choices is' : 'Some of your choices are'} no longer available. Please choose again.`
+        : 'That selection is no longer available. Please choose another option.' };
       return res.redirect('/portal/book');
     }
-    if (resource && guestCount > resource.capacity) {
-      req.session.flash = { error: 'The selected option cannot accommodate that many guests.' };
+    // Guests must fit in the chosen places together.
+    const totalCapacity = chosen.reduce((s, r) => s + (Number(r.capacity) || 0), 0);
+    if (chosen.length && guestCount > totalCapacity) {
+      req.session.flash = { error: chosen.length > 1
+        ? `The ${noun}s you chose fit ${totalCapacity} guests together. Choose more, or lower the number of guests.`
+        : 'The selected option cannot accommodate that many guests.' };
       return res.redirect('/portal/book');
     }
 
-    const totalAmt = await calculateServerTotal(reservation_type, roomId, venueId, pkgId, ciDate, coDate, stTime, enTime, selectedInclusions);
+    const totalAmt = await calculateServerTotal(reservation_type, chosen, venueId, pkgId, ciDate, coDate, stTime, enTime, selectedInclusions);
     if (totalAmt <= 0) { req.session.flash = { error: 'Could not calculate the booking price. Please select a valid room, venue, or package.' }; return res.redirect('/portal/book'); }
 
     const downpaymentSetting = await db.prepare("SELECT value FROM settings WHERE `key` = 'downpayment_percent'").get();
@@ -613,7 +608,7 @@ router.post('/book',
     if (!customer) { req.session.flash = { error: 'Could not create customer record.' }; return res.redirect('/portal/book'); }
 
     const bookingRef = await generateBookingRef();
-    console.log('[book] start user=%d type=%s item=%s pkg=%s ref=%s elapsed=%dms', user.id, reservation_type, itemId, pkgId, bookingRef, Date.now() - _bookStart);
+    console.log('[book] start user=%d type=%s items=%s pkg=%s ref=%s elapsed=%dms', user.id, reservation_type, chosen.map(r => r.id).join('+') || '-', pkgId, bookingRef, Date.now() - _bookStart);
     const V = {
       bookingRef:       bookingRef       != null ? String(bookingRef)       : null,
       customerId:       customer?.id     != null ? Number(customer.id)      : null,
@@ -634,22 +629,30 @@ router.post('/book',
       lastName:         String(user?.lastName || ''),
       email:            String(user?.email || '')
     };
+    // The schedule each chosen item is checked against (venue and event rows only carry the event date).
+    const schedule = reservation_type === 'room'
+      ? { check_in_date: ciDate, check_out_date: coDate, start_time: stTime, end_time: enTime }
+      : reservation_type === 'cottage'
+        ? { check_in_date: ciDate, check_out_date: coDate || ciDate, start_time: stTime, end_time: enTime }
+        : { check_in_date: evDate, check_out_date: evDate, event_date: evDate, start_time: stTime, end_time: enTime };
     const submission = await db.transaction(async () => {
-      const currentResource = await resourceDetails(reservation_type, itemId);
-      const requested = reservation_type === 'room'
-        ? { checkIn: ciDate, checkOut: coDate }
-        : reservation_type === 'cottage'
-          ? { date: ciDate, startTime: stTime, endTime: enTime }
-          : { date: evDate, startTime: stTime, endTime: enTime };
-      const resourceItemType = reservation_type === 'event' ? 'venue' : reservation_type;
-      if (requiresResource && (!currentResource || !currentResource.is_active || !BOOKABLE_RESOURCE_STATUSES.has(currentResource.status))) {
+      // Lock the chosen rows first: a second booking for the same item waits here, then sees this one.
+      await bookingItems.lockItems(itemType, chosen.map(r => Number(r.id)));
+      const current = await loadChosen();
+      if (current.length !== chosen.length || !current.every(usable)) {
         return { error: 'That selection is no longer available. Please choose another option.' };
       }
-      if (currentResource && guestCount > currentResource.capacity) {
+      const capNow = current.reduce((s, r) => s + (Number(r.capacity) || 0), 0);
+      if (current.length && guestCount > capNow) {
         return { error: 'The selected option cannot accommodate that many guests.' };
       }
-      if (itemId != null && await resourceConflict(reservation_type, itemId, requested)) {
-        return { error: `That ${resourceItemType} is already reserved for the selected date or time.` };
+      const conflicts = await bookingItems.findConflicts(itemType, current, schedule);
+      if (conflicts.length) {
+        // Guests see which of their choices is taken, not the other booking's reference.
+        const names = conflicts.map(c => c.row.name);
+        return { error: current.length > 1
+          ? `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} already reserved for the selected date or time. Nothing was booked — untick ${names.length > 1 ? 'them' : 'it'} or choose another time.`
+          : `That ${itemType} is already reserved for the selected date or time.` };
       }
 
       const newId = (await db.prepare(
@@ -663,26 +666,16 @@ router.post('/book',
         V.pmMethod
       )).lastInsertRowid;
 
-      if (reservation_type === 'room' && roomId) {
-        const row = await db.prepare('SELECT name, price FROM rooms WHERE id = ?').get(roomId);
-        await db.prepare('INSERT INTO reservation_items (reservation_id, item_type, item_id, item_name, quantity, unit_price, total_price) VALUES (?, ?, ?, ?, ?, ?, ?)').run(newId, 'room', roomId, row?.name||'', 1, row?.price||0, V.totalAmt);
-        await db.prepare("UPDATE rooms SET status='reserved', updated_at=NOW() WHERE id=? AND status IN ('available','reserved')").run(roomId);
-      } else if (reservation_type === 'venue' && venueId) {
-        const row = await db.prepare('SELECT name, price FROM venues WHERE id = ?').get(venueId);
-        await db.prepare('INSERT INTO reservation_items (reservation_id, item_type, item_id, item_name, quantity, unit_price, total_price) VALUES (?, ?, ?, ?, ?, ?, ?)').run(newId, 'venue', venueId, row?.name||'', 1, row?.price||0, V.totalAmt);
-        await db.prepare("UPDATE venues SET status='reserved', updated_at=NOW() WHERE id=? AND status IN ('available','reserved')").run(venueId);
-      } else if (reservation_type === 'event' && venueId && currentResource) {
-        // Event in the function hall: record the hall so its date and time stay blocked
-        // for other bookings. The hall line carries its own price; the package line follows.
-        // A hall that comes with the package costs nothing extra (the package line carries the price).
-        const row = await db.prepare('SELECT name, price FROM venues WHERE id = ?').get(venueId);
-        const hallPrice = pkgHall && pkgHall.item_id === venueId ? 0 : (row?.price || 0);
-        await db.prepare('INSERT INTO reservation_items (reservation_id, item_type, item_id, item_name, quantity, unit_price, total_price, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(newId, 'venue', venueId, row?.name||'', 1, hallPrice, hallPrice, hallPrice === 0 && pkgHall ? 'Included in the event package' : null);
-        await db.prepare("UPDATE venues SET status='reserved', updated_at=NOW() WHERE id=? AND status IN ('available','reserved')").run(venueId);
-      } else if (reservation_type === 'cottage' && roomId) {
-        const row = await db.prepare('SELECT name, price FROM cottages WHERE id = ?').get(roomId);
-        await db.prepare('INSERT INTO reservation_items (reservation_id, item_type, item_id, item_name, quantity, unit_price, total_price) VALUES (?, ?, ?, ?, ?, ?, ?)').run(newId, 'cottage', roomId, row?.name||'', 1, row?.price||0, V.totalAmt);
-        await db.prepare("UPDATE cottages SET status='reserved', updated_at=NOW() WHERE id=? AND status IN ('available','reserved')").run(roomId);
+      // One line per chosen room / cottage / venue, each with its own price for this schedule.
+      const table = bookingItems.RESOURCE_TABLES[itemType];
+      for (const row of current) {
+        // A hall that comes with the event package costs nothing extra (the package line carries the price).
+        const included = reservation_type === 'event' && pkgHall && Number(pkgHall.item_id) === Number(row.id);
+        const unit = included ? 0 : (Number(row.price) || 0);
+        const line = included ? 0 : (reservation_type === 'event' ? unit : bookingItems.linePrice(itemType, row, schedule));
+        await db.prepare('INSERT INTO reservation_items (reservation_id, item_type, item_id, item_name, quantity, unit_price, total_price, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(newId, itemType, row.id, row.name || '', 1, unit, line, included ? 'Included in the event package' : null);
+        await db.prepare(`UPDATE ${table} SET status='reserved', updated_at=NOW() WHERE id=? AND status IN ('available','reserved')`).run(row.id);
       }
 
       // Rooms and cottages that come with the package: noted on the booking for staff to set aside.
@@ -717,8 +710,8 @@ router.post('/book',
       await db.prepare("INSERT INTO guests (reservation_id, customer_id, first_name, last_name, email, phone, num_guests, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'expected')").run(newId, V.customerId, V.firstName, V.lastName, V.email, V.contactPhone, V.guestCount);
       await db.prepare("UPDATE customers SET phone = ?, updated_at = NOW() WHERE id = ?").run(V.contactPhone, V.customerId);
 
-      await db.prepare("INSERT INTO crm_activities (customer_id, activity_type, subject, description, status) VALUES (?, 'inquiry', ?, ?, 'completed')").run(V.customerId, 'Online booking submitted', 'Booking ' + bookingRef + ' — ' + reservation_type + ' — ' + V.totalAmt.toLocaleString() + ' total. Downpayment ' + V.dpAmt.toLocaleString() + ' via ' + pmLabel);
-      return { id: newId };
+      await db.prepare("INSERT INTO crm_activities (customer_id, activity_type, subject, description, status) VALUES (?, 'inquiry', ?, ?, 'completed')").run(V.customerId, 'Online booking submitted', 'Booking ' + bookingRef + ' — ' + reservation_type + (current.length ? ' (' + chosenText(current) + ')' : '') + ' — ' + V.totalAmt.toLocaleString() + ' total. Downpayment ' + V.dpAmt.toLocaleString() + ' via ' + pmLabel);
+      return { id: newId, names: chosenText(current) };
     });
     if (submission.error) {
       req.session.flash = { error: submission.error };
@@ -729,8 +722,8 @@ router.post('/book',
 
     // QR, notifications and emails run in the background — never delay the redirect.
     generateReservationQR(resId, bookingRef).catch(e => console.error('[book] QR failed:', e.message));
-    notifyAllAdmins('reservation', 'New Online Booking', bookingRef + ' submitted by ' + (user.firstName || '') + ' ' + (user.lastName || '') + ' via ' + pmLabel, '/reservations/' + resId).catch(() => {});
-    notifyUser(user.id, 'reservation', 'Booking Submitted', 'Your booking ' + bookingRef + ' is awaiting payment. Pay the downpayment via ' + pmLabel + ' and upload your proof on the booking page; staff confirm it once verified.', '/portal/my-reservations/' + resId).catch(() => {});
+    notifyAllAdmins('reservation', 'New Online Booking', bookingRef + (submission.names ? ' (' + submission.names + ')' : '') + ' submitted by ' + (user.firstName || '') + ' ' + (user.lastName || '') + ' via ' + pmLabel, '/reservations/' + resId).catch(() => {});
+    notifyUser(user.id, 'reservation', 'Booking Submitted', 'Your booking ' + bookingRef + (submission.names ? ' (' + submission.names + ')' : '') + ' is awaiting payment. Pay the downpayment via ' + pmLabel + ' and upload your proof on the booking page; staff confirm it once verified.', '/portal/my-reservations/' + resId).catch(() => {});
 
     req.session.flash = { success: 'Booking ' + bookingRef + ' submitted — it is awaiting payment. Pay the downpayment via ' + pmLabel + ', then upload a screenshot below. Your booking is confirmed once staff verify it.' };
     res.redirect('/portal/my-reservations/' + resId);

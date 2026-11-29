@@ -14,6 +14,8 @@ const { notifyStaff, notifyCustomer, notifyAllAdmins, notifyReservationCustomer 
 const { FINAL_RESERVATION_STATUSES } = require('../../../utils/reservationAvailability');
 const { statusLabel, formatDate } = require('../../../xianfire/helpers');
 const { attachPlaces, loadPlaces, placeText } = require('../../../utils/eventPackages');
+const items_ = require('../../../utils/bookingItems');
+const { findBookingConflict, isWholeDayItem } = items_;
 
 const router = express.Router();
 
@@ -86,57 +88,10 @@ function validateSchedule(type, s) {
   return errors;
 }
 
-// [start, end) of a booking as comparable 'YYYY-MM-DD HH:MM' strings. Missing
-// times mean the whole day; older venue rows only carry event_date.
-function bookingWindow(row) {
-  const startDate = String(row.check_in_date || row.event_date || '').slice(0, 10);
-  if (!startDate) return null;
-  const endDate   = String(row.check_out_date || startDate).slice(0, 10);
-  const startTime = (!row.whole_day && String(row.start_time || '').slice(0, 5)) || '00:00';
-  const endTime   = (!row.whole_day && String(row.end_time || '').slice(0, 5)) || '24:00';
-  return { start: `${startDate} ${startTime}`, end: `${endDate} ${endTime}` };
-}
-
-function schedulesOverlap(itemType, existing, requested) {
-  if (itemType === 'room') {
-    // Nightly: a check-out day can be the next guest's check-in day.
-    return Boolean(
-      existing.check_in_date && existing.check_out_date &&
-      existing.check_in_date < requested.check_out_date &&
-      existing.check_out_date > requested.check_in_date
-    );
-  }
-  const a = bookingWindow(existing);
-  const b = bookingWindow(requested);
-  return Boolean(a && b && a.start < b.end && a.end > b.start);
-}
-
 // Rooms and cottages that come with an event package: noted on the booking for staff to set aside.
 function setAsideNote(places) {
   const list = (places || []).filter(pl => pl.item_type !== 'venue');
   return list.length ? 'Package includes (set aside for the event): ' + list.map(pl => placeText(pl) + (pl.note ? ' (' + pl.note + ')' : '')).join(', ') : '';
-}
-
-/**
- * First active reservation (pending, pencil, on_hold, confirmed, ...) that holds
- * the same room / cottage / venue during the requested schedule, or null.
- */
-async function findBookingConflict(itemType, itemId, requested, excludeReservationId = 0) {
-  const rows = await db.prepare(`
-    SELECT r.id, r.booking_ref, r.check_in_date, r.check_out_date, r.event_date, r.start_time, r.end_time
-    FROM reservation_items ri
-    JOIN reservations r ON r.id = ri.reservation_id
-    WHERE ri.item_type = ? AND ri.item_id = ? AND r.id <> ?
-      AND r.status NOT IN (${RELEASED_STATUS_SQL})
-  `).all(itemType, itemId, excludeReservationId || 0);
-  return rows.find(row => schedulesOverlap(itemType, row, requested)) || null;
-}
-
-// Umbrella tables are booked for the whole day, whatever times are entered.
-async function isWholeDayItem(itemType, itemId) {
-  if (itemType !== 'cottage') return false;
-  const row = await db.prepare(`SELECT name FROM cottages WHERE id = ?`).get(itemId);
-  return (row?.name || '').trim().toLowerCase() === 'umbrella table';
 }
 
 function paymentStatusFor(totalPaid, totalAmount) {
@@ -205,12 +160,14 @@ async function findOrCreateWalkInCustomer(f, code) {
 // Walk-in form fields, normalised (also used as `old` when re-rendering).
 function readWalkInForm(body) {
   const f = {};
-  for (const key of ['customer_id','guest_first_name','guest_last_name','guest_phone','guest_email','reservation_type','room_id','cottage_id','venue_id','package_id',
+  for (const key of ['customer_id','guest_first_name','guest_last_name','guest_phone','guest_email','reservation_type','venue_id','package_id',
     'check_in_date','check_out_date','start_time','end_time','num_guests','payment_method',
     'total_amount','downpayment_req','payment_now','initial_status','special_requests']) {
     f[key] = field(body[key]);
   }
   f.notes = normalizeNotes(body.notes);
+  // Rooms, cottages or venues ticked on the checklist (item_ids[]).
+  f.item_ids = items_.parseIdList(body.item_ids ?? body['item_ids[]']);
   f.source = 'walk_in';
   if (!STAFF_PAYMENT_METHODS.includes(f.payment_method)) f.payment_method = 'cash';
   if (!['pending','pencil'].includes(f.initial_status)) f.initial_status = 'pending';
@@ -236,6 +193,7 @@ async function renderWalkInForm(res, { old = {}, errors = [] } = {}) {
   const cottages  = await db.prepare(`SELECT * FROM cottages WHERE is_active = 1 ORDER BY name, id`).all();
   const venues    = await db.prepare(`SELECT * FROM venues WHERE is_active = 1 ORDER BY name, id`).all();
   const packages  = await attachPlaces(await db.prepare(`SELECT * FROM event_packages WHERE is_active = 1 ORDER BY name, id`).all());
+  if (!Array.isArray(old.item_ids)) old.item_ids = [];
   res.render('reservations/form', {
     title: 'New Reservation',
     layout: 'layouts/main',
@@ -332,28 +290,33 @@ router.post('/', requireAuth, requireRole('admin','staff'), async (req, res) => 
   const activeRow = async (table, id) => /^\d+$/.test(id)
     ? (await db.prepare(`SELECT * FROM ${table} WHERE id = ? AND is_active = 1`).get(id)) || null
     : null;
-  let resource = null, resourceType = null, pkg = null, pkgPlaces = [], pkgHall = null;
-  if (type === 'room') {
-    resourceType = 'room';
-    resource = await activeRow('rooms', f.room_id);
-    if (!resource) errors.push({ msg: 'Select a room.' });
-  } else if (type === 'cottage') {
-    resourceType = 'cottage';
-    resource = await activeRow('cottages', f.cottage_id);
-    if (!resource) errors.push({ msg: 'Select a cottage.' });
-  } else if (type === 'venue' || type === 'event') {
-    resourceType = 'venue';
-    resource = await activeRow('venues', f.venue_id);
-    if (type === 'venue' && !resource) errors.push({ msg: 'Select a venue.' });
-    if (type === 'event' && f.venue_id && !resource) errors.push({ msg: 'The selected venue is no longer available.' });
+  // Room, cottage and venue bookings: every item ticked on the checklist. Event bookings: one optional venue.
+  let resources = [], resourceType = null, pkg = null, pkgPlaces = [], pkgHall = null;
+  if (type === 'room' || type === 'cottage' || type === 'venue') {
+    resourceType = type;
+    const noun = { room: 'room', cottage: 'cottage', venue: 'venue' }[type];
+    resources = await items_.loadItems(type, f.item_ids);
+    const gone = f.item_ids.filter(id => !resources.some(r => Number(r.id) === id && Number(r.is_active) === 1));
+    if (!f.item_ids.length) errors.push({ msg: `Tick at least one ${noun}.` });
+    else if (gone.length) errors.push({ msg: `${gone.length === 1 ? 'One of the ticked ' + noun + 's is' : gone.length + ' of the ticked ' + noun + 's are'} no longer available. Untick ${gone.length === 1 ? 'it' : 'them'} and try again.` });
+    resources = resources.filter(r => Number(r.is_active) === 1);
+  }
+  if (type === 'venue' || type === 'event') {
+    if (type === 'event') {
+      resourceType = 'venue';
+      const venue = await activeRow('venues', f.venue_id);
+      if (f.venue_id && !venue) errors.push({ msg: 'The selected venue is no longer available.' });
+      if (venue) resources = [venue];
+    }
     pkg = await activeRow('event_packages', f.package_id);
     if (type === 'event' && !pkg) errors.push({ msg: 'Select an event package.' });
     // A package that includes a function hall is held there unless staff pick another venue.
     pkgPlaces = type === 'event' && pkg ? ((await loadPlaces([pkg.id])).get(pkg.id) || []) : [];
     pkgHall = pkgPlaces.find(pl => pl.item_type === 'venue') || null;
     if (pkgHall && !f.venue_id) {
-      resource = await activeRow('venues', String(pkgHall.item_id));
-      if (!resource) errors.push({ msg: `The ${pkgHall.row.name} (this package's hall) is hidden. Choose another venue or show the hall again.` });
+      const hall = await activeRow('venues', String(pkgHall.item_id));
+      if (hall) resources = [hall];
+      else errors.push({ msg: `The ${pkgHall.row.name} (this package's hall) is hidden. Choose another venue or show the hall again.` });
     }
     if (type === 'venue' && f.package_id && !pkg) errors.push({ msg: 'The selected event package is no longer available.' });
   }
@@ -387,11 +350,12 @@ router.post('/', requireAuth, requireRole('admin','staff'), async (req, res) => 
   const newCustomerCode = customer ? null : await generateCustomerCode();
 
   const result = await db.transaction(async () => {
-    // Prevent double booking (pending, pencil, on-hold, confirmed ... all block).
-    if (resource) {
-      const requested = { ...schedule, whole_day: await isWholeDayItem(resourceType, resource.id) };
-      const conflict = await findBookingConflict(resourceType, resource.id, requested);
-      if (conflict) return { error: `This ${resourceType} is already booked (${conflict.booking_ref}) for the selected dates and times.` };
+    // Prevent double booking (pending, pencil, on-hold, confirmed ... all block). The chosen rows are
+    // locked first, so a second booking for the same item waits here and then sees this one.
+    if (resources.length) {
+      await items_.lockItems(resourceType, resources.map(r => Number(r.id)));
+      const conflicts = await items_.findConflicts(resourceType, resources, schedule);
+      if (conflicts.length) return { error: items_.conflictMessage(resourceType, conflicts) };
     }
     // Only once the booking can go ahead, so a refused booking never leaves a new customer behind.
     if (!customer) customer = await findOrCreateWalkInCustomer(f, newCustomerCode);
@@ -419,15 +383,16 @@ router.post('/', requireAuth, requireRole('admin','staff'), async (req, res) => 
     `).run(resId, customer.id, customer.first_name || '', customer.last_name || '', customer.email || null,
       customer.phone || null, Number(f.num_guests), f.special_requests || null);
 
-    // Booked items — a single item carries the whole total; with a venue plus a
-    // package each line keeps its own list price.
-    const singleItem = !(resource && pkg);
-    if (resource) {
+    // Booked items, one line each. A single line carries the whole (possibly edited) total; with
+    // several lines each keeps its own catalogue price for this schedule.
+    const singleItem = resources.length + (pkg ? 1 : 0) === 1;
+    for (const resource of resources) {
       // The package's own hall is part of the package price.
-      const hallIncluded = !!(pkgHall && resourceType === 'venue' && resource.id === pkgHall.item_id);
-      const linePrice = hallIncluded ? 0 : (resource.price || 0);
+      const hallIncluded = !!(pkgHall && resourceType === 'venue' && Number(resource.id) === Number(pkgHall.item_id));
+      const unit = hallIncluded ? 0 : (Number(resource.price) || 0);
+      const line = hallIncluded ? 0 : items_.linePrice(resourceType, resource, schedule);
       await db.prepare(`INSERT INTO reservation_items (reservation_id, item_type, item_id, item_name, quantity, unit_price, total_price, notes) VALUES (?,?,?,?,1,?,?,?)`)
-        .run(resId, resourceType, resource.id, resource.name || '', linePrice, singleItem ? total : linePrice, hallIncluded ? 'Included in the event package' : null);
+        .run(resId, resourceType, resource.id, resource.name || '', unit, singleItem ? total : line, hallIncluded ? 'Included in the event package' : null);
       // Mark the resource reserved so it stops showing as available while the booking is active.
       await db.prepare(`UPDATE ${RESOURCE_TABLES[resourceType]} SET status='reserved', updated_at=NOW() WHERE id=? AND status IN ('available','reserved')`).run(resource.id);
     }
@@ -457,15 +422,36 @@ router.post('/', requireAuth, requireRole('admin','staff'), async (req, res) => 
   if (result.error) return fail([{ msg: result.error }]);
 
   // QR, notifications and emails run in the background — never delay the response.
+  const bookedNames = [...resources.map(r => r.name), ...(pkg ? [pkg.name] : [])].filter(Boolean).join(', ');
+  const forText = bookedNames ? ` (${bookedNames})` : '';
   generateReservationQR(result.id, bookingRef).catch(() => {});
-  notifyAllAdmins('reservation', 'New Reservation', `${bookingRef} has been created.`, `/reservations/${result.id}`).catch(() => {});
+  notifyAllAdmins('reservation', 'New Reservation', `${bookingRef}${forText} has been created.`, `/reservations/${result.id}`).catch(() => {});
   notifyReservationCustomer(result.id, 'reservation', 'Booking Created',
-    `Your booking ${bookingRef} has been created by our front desk.` + (paymentNow > 0 ? ` We received your payment of ${peso(paymentNow)}.` : ''),
+    `Your booking ${bookingRef}${forText} has been created by our front desk.` + (paymentNow > 0 ? ` We received your payment of ${peso(paymentNow)}.` : ''),
     '/portal/my-reservations/' + result.id).catch(() => {});
 
-  await req.audit('create', 'reservations', result.id, null, { bookingRef, reservation_type: type, total_amount: total, payment_now: paymentNow || 0 });
+  await req.audit('create', 'reservations', result.id, null, { bookingRef, reservation_type: type, item_ids: resources.map(r => r.id), total_amount: total, payment_now: paymentNow || 0 });
   req.session.flash = { success: `Reservation ${bookingRef} created successfully.` + (paymentNow > 0 ? ` Payment of ${peso(paymentNow)} recorded.` : '') };
   res.redirect(`/reservations/${result.id}`);
+});
+
+// GET /reservations/availability?type=room&check_in_date=…&check_out_date=…&start_time=…&end_time=…
+// Ids of the rooms / cottages / venues already booked for that schedule (the walk-in checklist greys
+// them out). The POST checks again inside its transaction.
+router.get('/availability', requireAuth, requireRole('admin','staff'), async (req, res) => {
+  const type = field(req.query.type);
+  const s = {
+    check_in_date:  field(req.query.check_in_date),
+    check_out_date: field(req.query.check_out_date) || field(req.query.check_in_date),
+    start_time:     field(req.query.start_time) || null,
+    end_time:       field(req.query.end_time) || null,
+  };
+  if (!items_.RESOURCE_TABLES[type] || !isValidDate(s.check_in_date) || !isValidDate(s.check_out_date)
+      || (s.start_time && !isValidTime(s.start_time)) || (s.end_time && !isValidTime(s.end_time))) {
+    return res.json({ booked: [] });
+  }
+  const exclude = /^\d+$/.test(field(req.query.exclude)) ? Number(field(req.query.exclude)) : 0;
+  res.set('Cache-Control', 'no-store').json({ booked: await items_.bookedItemIds(type, s, exclude) });
 });
 
 // GET /reservations/:id
@@ -983,15 +969,15 @@ router.get('/view/calendar', requireAuth, async (req, res) => {
       NULL             AS end_time,
       c.first_name || ' ' || c.last_name AS customer_name,
       c.first_name || ' ' || c.last_name AS title,
-      ri.item_name     AS room_name,
+      -- One calendar entry per booking, naming every room / cottage it holds.
+      (SELECT GROUP_CONCAT(ri.item_name ORDER BY ri.id SEPARATOR ', ') FROM reservation_items ri
+        WHERE ri.reservation_id = r.id AND ri.item_type IN ('room','cottage')) AS room_name,
       NULL             AS venue_name,
       NULL             AS event_name,
       1                AS is_all_day,
       0                AS is_event
     FROM reservations r
     JOIN customers c         ON c.id = r.customer_id
-    LEFT JOIN reservation_items ri ON ri.reservation_id = r.id
-                                  AND ri.item_type IN ('room','cottage')
     WHERE r.reservation_type IN ('room','cottage')
       AND r.check_in_date IS NOT NULL
       -- Completed / no-show bookings are historical and drop off the calendar.
@@ -1020,7 +1006,8 @@ router.get('/view/calendar', requireAuth, async (req, res) => {
       c.first_name || ' ' || c.last_name AS customer_name,
       c.first_name || ' ' || c.last_name AS title,
       NULL             AS room_name,
-      ri.item_name     AS venue_name,
+      (SELECT GROUP_CONCAT(ri.item_name ORDER BY ri.id SEPARATOR ', ') FROM reservation_items ri
+        WHERE ri.reservation_id = r.id AND ri.item_type = 'venue') AS venue_name,
       (SELECT pk.item_name FROM reservation_items pk
         WHERE pk.reservation_id = r.id AND pk.item_type = 'event_package'
         ORDER BY pk.id LIMIT 1) AS event_name,
@@ -1028,8 +1015,6 @@ router.get('/view/calendar', requireAuth, async (req, res) => {
       0                AS is_event
     FROM reservations r
     JOIN customers c          ON c.id = r.customer_id
-    LEFT JOIN reservation_items ri ON ri.reservation_id = r.id
-                                   AND ri.item_type = 'venue'
     -- Event reservations (package, optional venue) show here too, unless an
     -- events-table row already represents them (section 3).
     WHERE (r.reservation_type = 'venue'
