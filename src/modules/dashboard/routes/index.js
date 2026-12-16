@@ -108,6 +108,7 @@ async function bookingCountsFor(from, to) {
 async function bookingsListFor(from, to) {
   return db.prepare(`
     SELECT r.id, r.booking_ref, r.reservation_type, r.status, r.payment_status, r.total_amount,
+           r.check_in_date, r.event_date, r.start_time, r.end_time, r.visit_session,
            DATE_FORMAT(CONVERT_TZ(r.created_at,'+00:00','+08:00'), '%Y-%m-%dT%H:%i:%s') AS created_ph,
            c.first_name||' '||c.last_name AS customer_name,
            (SELECT GROUP_CONCAT(ri.item_name ORDER BY ri.id SEPARATOR ', ')

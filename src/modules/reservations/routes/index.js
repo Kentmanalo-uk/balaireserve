@@ -996,8 +996,9 @@ router.get('/view/calendar', requireAuth, async (req, res) => {
       r.check_in_date  AS checkin_date,
       r.check_out_date AS checkout_date,
       NULL             AS event_date,
-      NULL             AS start_time,
-      NULL             AS end_time,
+      r.start_time,
+      r.end_time,
+      r.visit_session,
       c.first_name || ' ' || c.last_name AS customer_name,
       c.first_name || ' ' || c.last_name AS title,
       -- One calendar entry per booking, naming every room / cottage it holds.
@@ -1034,6 +1035,7 @@ router.get('/view/calendar', requireAuth, async (req, res) => {
       r.event_date,
       r.start_time,
       r.end_time,
+      r.visit_session,
       c.first_name || ' ' || c.last_name AS customer_name,
       c.first_name || ' ' || c.last_name AS title,
       NULL             AS room_name,
@@ -1072,6 +1074,7 @@ router.get('/view/calendar', requireAuth, async (req, res) => {
       e.event_date,
       e.start_time,
       e.end_time,
+      r.visit_session,
       c.first_name || ' ' || c.last_name AS customer_name,
       e.event_name     AS title,
       NULL             AS room_name,
@@ -1093,7 +1096,7 @@ router.get('/view/calendar', requireAuth, async (req, res) => {
     ...roomReservations,
     ...venueReservations,
     ...standaloneEvents,
-  ];
+  ].map(r => ({ ...r, visit_time: res.locals.visitTime(r) }));
 
   res.render('reservations/calendar', {
     title:  'Booking Calendar',

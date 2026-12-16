@@ -146,7 +146,7 @@ window.addEventListener('load', function () {
       var name   = r.is_event ? (r.event_name || r.title) : (r.customer_name || r.title || '');
       // The room, cottage, hall or package booked, so staff see it without opening the booking.
       var place  = r.room_name || r.venue_name || (r.is_event ? '' : r.event_name) || '';
-      var label  = statusText(r.status) + ' · ' + name + (place ? ' · ' + place : (type ? ' (' + type + ')' : ''));
+      var label  = statusText(r.status) + (r.visit_time ? ' · ' + r.visit_time : '') + ' · ' + name + (place ? ' · ' + place : (type ? ' (' + type + ')' : ''));
 
       var start  = r.checkin_date || r.event_date || '';
       var end    = r.checkout_date || r.event_date || '';
@@ -179,6 +179,7 @@ window.addEventListener('load', function () {
           checkin:       r.checkin_date || '',
           checkout:      r.checkout_date || '',
           eventDate:     r.event_date || '',
+          visitTime:     r.visit_time || '',
           startTime:     r.start_time || '',
           endTime:       r.end_time || '',
           numGuests:     r.num_guests || '',
@@ -289,8 +290,8 @@ window.addEventListener('load', function () {
         rows += '<dt>Date</dt><dd>' + (esc(niceDate(info.event.extendedProps.eventDate)) || '&mdash;') + (p.startTime ? ' &middot; ' + p.startTime + ' &ndash; ' + p.endTime : '') + '</dd>';
         if (p.venueName) rows += '<dt>Venue</dt><dd>' + p.venueName + '</dd>';
       } else if (p.type === 'room' || p.type === 'cottage') {
-        rows += '<dt>Check-in</dt><dd>' + (esc(niceDate(info.event.extendedProps.checkin)) || '&mdash;') + (p.startTime ? ' &middot; ' + p.startTime : '') + '</dd>';
-        rows += '<dt>Check-out</dt><dd>' + (esc(niceDate(info.event.extendedProps.checkout)) || '&mdash;') + (p.endTime ? ' &middot; ' + p.endTime : '') + '</dd>';
+        rows += '<dt>Check-in</dt><dd>' + (esc(niceDate(info.event.extendedProps.checkin)) || '&mdash;') + '</dd>';
+        rows += '<dt>Check-out</dt><dd>' + (esc(niceDate(info.event.extendedProps.checkout || info.event.extendedProps.checkin)) || '&mdash;') + '</dd>';
         if (p.roomName) rows += '<dt>Room</dt><dd>' + p.roomName + '</dd>';
       } else {
         var day = p.checkin || p.eventDate || '';
@@ -300,6 +301,7 @@ window.addEventListener('load', function () {
         if (p.venueName) rows += '<dt>Venue</dt><dd>' + p.venueName + '</dd>';
       }
 
+      if (p.visitTime) rows += '<dt>Visit &amp; time</dt><dd>' + p.visitTime + '</dd>';
       rows += '<dt>Guests</dt><dd>' + (p.numGuests || '&mdash;') + '</dd>';
       rows += '<dt>Payment</dt><dd>' + (p.paymentStatus ? '<span class="pay-status pay-' + p.paymentStatus + '">' + esc(statusText(info.event.extendedProps.paymentStatus)) + '</span>' : '&mdash;') + '</dd>';
 

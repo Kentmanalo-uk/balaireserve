@@ -128,7 +128,7 @@
         <% } else { %>
           <% for (const r of reservations) {
                const start = r.check_in_date || r.event_date;
-               const times = [r.start_time, r.end_time].filter(Boolean).join('–');
+               const times = visitTime(r);
                const next  = nextAction(r); %>
           <tr data-href="/reservations/<%= r.id %>">
             <td data-cell="primary">

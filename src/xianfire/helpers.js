@@ -72,6 +72,17 @@ function formatPeso(amount) {
 }
 
 /**
+ * "Night Swimming · 6:00 PM – 10:00 PM" for a reservation row; empty when it has neither.
+ */
+function visitTime(r) {
+  const to12 = t => { const [h, m] = String(t).split(':'); return `${(+h % 12) || 12}:${m} ${+h < 12 ? 'AM' : 'PM'}`; };
+  const visit = r.visit_session === 'night' ? 'Night Swimming' : r.visit_session === 'day' ? 'Day Tour' : '';
+  const { start_time: s, end_time: e } = r;
+  const time = s === '00:00' && e === '23:59' ? 'Whole day' : [s, e].filter(Boolean).map(to12).join(' – ');
+  return [visit, time].filter(Boolean).join(' · ');
+}
+
+/**
  * Guest-facing price: '₱3,500' for whole pesos, '₱3,500.50' otherwise.
  * Use formatPeso for amounts due, payments and back-office figures.
  */
@@ -203,6 +214,7 @@ function xianHelpersMiddleware(req, res, next) {
   res.locals.formatDate     = formatDate;
   res.locals.formatDateTime = formatDateTime;
   res.locals.formatPeso     = formatPeso;
+  res.locals.visitTime      = visitTime;
   res.locals.formatPrice    = formatPrice;
   res.locals.statusBadge    = statusBadge;
   res.locals.statusLabel    = statusLabel;

@@ -1292,6 +1292,8 @@ a.ops-row .ops-go { color: var(--br-ink-2); font-size: .75rem; margin-left: 6px;
 .fc .fc-list-day-text, .fc .fc-list-day-side-text { color: var(--br-ink-teal); font-weight: 600; text-decoration: none; }
 .fc .fc-event { cursor: pointer; border-radius: 4px; }
 .fc .fc-daygrid-event { padding: 1px 4px; font-size: .75rem; font-weight: 600; }
+/* Wrap so the visit, time and guest name all stay readable in a month cell. */
+.fc .fc-daygrid-event.ev-st, .fc .fc-daygrid-event.ev-st .fc-event-title { white-space: normal; overflow-wrap: anywhere; }
 .fc .fc-list-event-title a { color: var(--br-ink); text-decoration: none; font-weight: 500; }
 
 /* Status families (tokens.css st-*) applied to calendar events: tint + strong left edge + text label. */

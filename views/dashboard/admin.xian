@@ -183,7 +183,7 @@
           <td data-cell="meta" class="text-nowrap"><%= formatDateTime(r.created_ph, 'h:mm A') %></td>
           <td data-cell="primary"><a href="/reservations/<%= r.id %>" class="ref"><%= r.booking_ref %></a></td>
           <td data-cell="guest" class="fw-medium"><%= r.customer_name %></td>
-          <td data-cell="meta"><%= r.items || typeLabel(r.reservation_type) %></td>
+          <td data-cell="meta"><%= r.items || typeLabel(r.reservation_type) %><span class="cell-sub"><%= formatDate(r.check_in_date || r.event_date, 'MMM D') %><% if (visitTime(r)) { %> · <%= visitTime(r) %><% } %></span></td>
           <td data-cell="amount" class="num"><%= formatPeso(r.total_amount) %></td>
           <td data-cell="status"><%- statusBadge(r.status) %></td>
         </tr>
@@ -270,7 +270,7 @@
             <td data-cell="meta" class="text-nowrap"><a href="/dashboard?view=daily&date=<%= String(r.created_ph).slice(0, 10) %>"><%= formatDate(r.created_ph, 'MMM D') %></a> <span class="text-secondary"><%= formatDateTime(r.created_ph, 'h:mm A') %></span></td>
             <td data-cell="primary"><a href="/reservations/<%= r.id %>" class="ref"><%= r.booking_ref %></a></td>
             <td data-cell="guest" class="fw-medium"><%= r.customer_name %></td>
-            <td data-cell="meta"><%= r.items || typeLabel(r.reservation_type) %></td>
+            <td data-cell="meta"><%= r.items || typeLabel(r.reservation_type) %><span class="cell-sub"><%= formatDate(r.check_in_date || r.event_date, 'MMM D') %><% if (visitTime(r)) { %> · <%= visitTime(r) %><% } %></span></td>
             <td data-cell="amount" class="num"><%= formatPeso(r.total_amount) %></td>
             <td data-cell="status"><%- statusBadge(r.status) %></td>
           </tr>
@@ -362,7 +362,7 @@
         <tr data-href="/reservations/<%= r.id %>">
           <td data-cell="primary"><a href="/reservations/<%= r.id %>" class="ref"><%= r.booking_ref %></a></td>
           <td data-cell="guest" class="fw-medium"><%= r.customer_name %></td>
-          <td data-cell="meta"><%= typeLabel(r.reservation_type) %></td>
+          <td data-cell="meta"><%= typeLabel(r.reservation_type) %><span class="cell-sub"><%= formatDate(r.check_in_date || r.event_date, 'MMM D') %><% if (visitTime(r)) { %> · <%= visitTime(r) %><% } %></span></td>
           <td data-cell="meta" class="text-nowrap"><%= formatDate(r.created_at) %></td>
           <td data-cell="amount" class="num"><%= formatPeso(r.total_amount) %></td>
           <td data-cell="status"><%- statusBadge(r.status) %></td>
