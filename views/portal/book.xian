@@ -1812,14 +1812,14 @@
   pickers = {};
   if (window.BrDatePicker) {
     pickers.room = BrDatePicker.create(document.getElementById('roomCal'), {
-      start: checkIn, end: checkOut, nightly: true, sameDay: true, blocked: blockedFor('room'), min: today
+      lockInputs: true, start: checkIn, end: checkOut, nightly: true, sameDay: true, blocked: blockedFor('room'), min: today
     });
     pickers.cottage = BrDatePicker.create(document.getElementById('cottageCal'), {
-      start: cottageDateEl, blocked: blockedFor('cottage'), min: today,
+      lockInputs: true, start: cottageDateEl, blocked: blockedFor('cottage'), min: today,
       hours: function () { return [cottageStartEl.value, cottageEndEl.value]; }
     });
     pickers.event = BrDatePicker.create(document.getElementById('eventCal'), {
-      start: document.getElementById('eventDate'), blocked: blockedFor(resTypeInput.value === 'venue' ? 'venue' : 'event'), min: today,
+      lockInputs: true, start: document.getElementById('eventDate'), blocked: blockedFor(resTypeInput.value === 'venue' ? 'venue' : 'event'), min: today,
       hours: function () { return [document.getElementById('eventStartTime').value, document.getElementById('eventEndTime').value]; },
       note: 'Event packages on their own aren’t tied to one room; booked days shown are for the venue you choose.'
     });

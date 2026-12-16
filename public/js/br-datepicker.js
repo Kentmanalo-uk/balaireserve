@@ -58,6 +58,7 @@
     this.monthsOpt = o.months || 'auto';
     this.id = 'dp' + (++uid);
     this.writing = false;
+    if (o.lockInputs) this.lock(root);
     this.prev = null;           // values before a half-finished range (for Esc)
     this.view = monthStart((this.a && this.a.value && this.a.value >= this.min) ? this.a.value : this.min);
     this.focusDate = (this.a && this.a.value) || this.min;
@@ -83,6 +84,27 @@
       this.ro.observe(root);
     }
   }
+
+  // The browser's own date popup can't grey out booked dates, so the date boxes only show what was
+  // chosen on this calendar; pressing one brings the calendar into view.
+  Picker.prototype.lock = function (root) {
+    var self = this;
+    [this.a, this.b].forEach(function (inp) {
+      if (!inp) return;
+      inp.readOnly = true;
+      inp.style.cursor = 'pointer';
+      var show = function (e) {
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        root.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        var day = root.querySelector('.dp-day[tabindex="0"]');
+        if (day) day.focus({ preventScroll: true });
+        self.say('Choose your date on this calendar. Booked dates can’t be selected.');
+      };
+      inp.addEventListener('click', show);
+      inp.addEventListener('keydown', show);
+    });
+  };
 
   Picker.prototype.build = function (noteText) {
     var r = this.root, self = this;

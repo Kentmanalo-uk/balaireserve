@@ -419,6 +419,7 @@
       try { blocked = JSON.parse((host && host.getAttribute('data-blocked')) || box.getAttribute('data-dp-blocked') || '[]'); } catch (e) { blocked = []; }
       var months = box.getAttribute('data-dp-months');
       box.__dp = window.BrDatePicker.create(box, {
+        lockInputs: true,
         start: start,
         end: endSel ? document.querySelector(endSel) : null,
         nightly: box.hasAttribute('data-dp-nightly'),
