@@ -320,6 +320,29 @@
               <div class="bw-cal" id="eventCal" aria-label="Availability calendar for the event date"></div>
             </div>
 
+            <%# ── Day Tour / Night Swimming and who is coming (rooms, cottages, venues) ── %>
+            <div id="visitFields" class="wiz-group" hidden>
+              <fieldset class="mb-3" id="visitSession">
+                <legend class="form-label">Day Tour or Night Swimming</legend>
+                <% for (const [ses, sesLabel, sesIcon] of [['day', 'Day Tour', 'fa-sun'], ['night', 'Night Swimming', 'fa-moon']]) { %>
+                <div class="form-check">
+                  <input class="form-check-input" type="radio" name="visit_session" id="visit_<%= ses %>" value="<%= ses %>" />
+                  <label class="form-check-label" for="visit_<%= ses %>"><i class="fas <%= sesIcon %>" aria-hidden="true"></i> <%= sesLabel %>
+                    <span class="pt-meta">Entrance: adults <%= formatPrice(entranceRates[ses].adult) %> · kids <%= formatPrice(entranceRates[ses].kid) %> · seniors <%= formatPrice(entranceRates[ses].senior) %></span></label>
+                </div>
+                <% } %>
+              </fieldset>
+              <div class="row g-3">
+                <% for (const [field, fieldLabel, def] of [['adults', 'Adults', _qGuests || 1], ['kids', 'Kids', 0], ['seniors', 'Seniors', 0]]) { %>
+                <div class="col-4">
+                  <label class="form-label" for="visit_<%= field %>"><%= fieldLabel %></label>
+                  <input type="number" name="<%= field %>" id="visit_<%= field %>" class="form-control visit-count" value="<%= def %>" min="0" max="500" step="1" inputmode="numeric" />
+                </div>
+                <% } %>
+              </div>
+              <p class="wiz-hint mb-0" id="visitFeeText" aria-live="polite"></p>
+            </div>
+
             <%# ── Photo gallery of the selected item ── %>
             <div id="itemGallery" class="wiz-group d-none">
               <p class="inc-label">Photos — select to enlarge</p>
@@ -752,6 +775,7 @@
     if (vlg) vlg.hidden = type !== 'venue';
     if (vg) vg.hidden = type !== 'event';
     if (pg && vg && pg.parentNode === vg.parentNode && type === 'event' && vg.nextElementSibling === pg) vg.parentNode.insertBefore(pg, vg);
+    syncVisit();
     recalcTotal();
     renderGalleryForType();
     syncCounts();
@@ -1023,6 +1047,46 @@
     if (e.key === 'Enter') { e.preventDefault(); addCustomRequest(); }
   });
 
+  /* ── Entrance fees: Day Tour / Night Swimming × adults, kids, seniors (the server charges the same) ── */
+  var RATES = <%- JSON.stringify(entranceRates) %>;
+  var SESSION_LABEL = { day: 'Day Tour', night: 'Night Swimming' };
+  var SESSION_HOURS = { day: ['08:00', '17:00'], night: ['18:00', '22:00'] };
+  var VISIT_KINDS = [['adults', 'adult', 'Adults'], ['kids', 'kid', 'Kids'], ['seniors', 'senior', 'Seniors']];
+  function isVisitType(t) { return t === 'room' || t === 'cottage' || t === 'venue'; }
+  function visitSession() { var r = document.querySelector('input[name="visit_session"]:checked'); return r ? r.value : ''; }
+  function visitCount(field) { var n = parseInt(document.getElementById('visit_' + field).value, 10); return n > 0 ? n : 0; }
+  function visitPeople() { return VISIT_KINDS.reduce(function (s, k) { return s + visitCount(k[0]); }, 0); }
+  function visitLines() {
+    var ses = visitSession();
+    if (!ses || !isVisitType(resTypeInput.value)) return [];
+    return VISIT_KINDS.filter(function (k) { return visitCount(k[0]) > 0; }).map(function (k) {
+      var n = visitCount(k[0]), unit = RATES[ses][k[1]];
+      return { label: SESSION_LABEL[ses] + ': ' + k[2] + ' ' + n + ' × ' + fmtPrice(unit), total: n * unit };
+    });
+  }
+  function visitFee() { return visitLines().reduce(function (s, l) { return s + l.total; }, 0); }
+  function syncVisit() {
+    var on = isVisitType(resTypeInput.value), box = document.getElementById('visitFields');
+    box.hidden = !on;
+    box.querySelectorAll('input').forEach(function (f) { f.disabled = !on; });
+    // For these bookings the guest count is adults + kids + seniors, so it isn't asked twice.
+    var ng = document.getElementById('numGuests');
+    ng.closest('[class*="col-"]').hidden = on;
+    if (on) ng.value = visitPeople() || '';
+    var fee = visitFee();
+    document.getElementById('visitFeeText').textContent = fee ? 'Entrance fee: ' + fmt(fee) + ' (added to your total)' : '';
+  }
+  document.getElementById('visitFields').addEventListener('input', function () { syncVisit(); updateSummary(); updateCapHint(); });
+  document.querySelectorAll('input[name="visit_session"]').forEach(function (r) {
+    r.addEventListener('change', function () {
+      // Suggest the hours of the session; the guest can still change them.
+      var t = resTypeInput.value, h = SESSION_HOURS[r.value];
+      var ids = t === 'cottage' ? ['cottageStartTime', 'cottageEndTime'] : t === 'venue' ? ['eventStartTime', 'eventEndTime'] : [];
+      ids.forEach(function (id, i) { var el = document.getElementById(id); el.value = h[i]; el.dispatchEvent(new Event('change', { bubbles: true })); });
+      syncVisit(); updateSummary();
+    });
+  });
+
   /* ── Step 2: validation & price calc ───────────────────────────────── */
   function checkDateMin(field) {
     if (field && field.value && field.min && field.value < field.min) return fieldError(field, onwardMessage(field.min));
@@ -1075,6 +1139,14 @@
       checkAvailability();
       if (dayConflict) return fieldError(ed, dayConflict);
     }
+    if (isVisitType(type)) {
+      if (!visitSession()) return fieldError(document.getElementById('visit_day'), 'Please choose Day Tour or Night Swimming.', document.getElementById('visitSession'));
+      var people = visitPeople(), place = activeResource();
+      var adultsEl = document.getElementById('visit_adults');
+      if (people < 1) return fieldError(adultsEl, 'Enter at least one adult, kid or senior.', adultsEl.closest('.row'));
+      if (place && place.cap && people > place.cap) return fieldError(adultsEl, place.name + ' fit' + (place.many ? '' : 's') + ' up to ' + place.cap + ' guests' + (place.many ? ' together' : '') + '.', adultsEl.closest('.row'));
+      syncVisit();
+    }
     if (!(parseFloat(totalHid.value) > 0)) {
       return fieldError(document.getElementById('nextStep2'), 'We could not work out a price for this selection. Please check your choices.', document.querySelector('#panel2 .pt-surface'));
     }
@@ -1109,8 +1181,7 @@
       var what = isRoomDayUse()
         ? 'Day use' + (roomStartEl && roomEndEl && roomStartEl.value && roomEndEl.value ? ' ' + fmtTime(roomStartEl.value) + ' – ' + fmtTime(roomEndEl.value) : '') + (items.length > 1 ? ', ' + items.length + ' rooms' : '')
         : (items.length === 1 ? nights + ' night' + (nights === 1 ? '' : 's') + ' × ' + fmtPrice(items[0].price) : items.length + ' rooms × ' + nights + ' night' + (nights === 1 ? '' : 's'));
-      prevText.innerHTML = esc(what) + ' = <strong>' + fmt(total) +
-        '</strong> · downpayment ' + fmt(Math.ceil(total * downpaymentPercent / 100));
+      prevText.innerHTML = esc(what) + ' = <strong>' + fmt(total) + '</strong>';
       preview.classList.remove('d-none');
     } else {
       totalHid.value = '';
@@ -1137,7 +1208,7 @@
     totalHid.value = total > 0 ? total.toFixed(2) : '';
     if (cottagePrevTxt && total > 0) {
       cottagePrevTxt.innerHTML = (items.length === 1 ? 'Flat rate for this booking: <strong>' : items.length + ' cottages, flat rate each: <strong>') + fmt(total) +
-        '</strong> · downpayment ' + fmt(Math.ceil(total * downpaymentPercent / 100)) + '. The price is the same whatever times you choose.';
+        '</strong>. The price is the same whatever times you choose.';
     }
     if (cottagePreview) cottagePreview.classList.toggle('d-none', !(total > 0));
     updateSummary();
@@ -1296,7 +1367,8 @@
   }
   function updateSummary() {
     var type   = resTypeInput.value;
-    var total  = parseFloat(totalHid.value) || 0;
+    var base   = parseFloat(totalHid.value) || 0;
+    var total  = base > 0 ? base + visitFee() : 0;
     var dp     = Math.ceil(total * downpaymentPercent / 100);
     var method = document.querySelector('.pay-card input:checked');
     var ng     = parseInt((numGuestsEl || {}).value || 1, 10) || 1;
@@ -1391,6 +1463,7 @@
       if (est2 && eet2) html += row('Time', esc(fmtTime(est2) + ' – ' + fmtTime(eet2)));
     }
 
+    visitLines().forEach(function (l) { html += row(esc(l.label), fmt(l.total), 'sum-line'); });
     html += row('Guests', String(ng));
     if (method) html += row('Payment', { gcash: 'GCash', maya: 'Maya', bank_transfer: 'Bank transfer' }[method.value] || esc(method.value));
 
@@ -1554,12 +1627,13 @@
   // Keep entries if the server sends the guest back with an error (e.g. dates just taken).
   var DRAFT_KEY = 'br-book-draft';
   var DRAFT_FIELDS = ['reservationType','checkInDate','checkOutDate','roomStartTime','roomEndTime','cottageDate','cottageStartTime','cottageEndTime',
-                      'venueSelect','packageSelect','eventDate','eventStartTime','eventEndTime','numGuests','contactPhone','specialRequests'];
+                      'venueSelect','packageSelect','eventDate','eventStartTime','eventEndTime','numGuests','contactPhone','specialRequests','visit_adults','visit_kids','visit_seniors'];
   function saveDraft() {
     try {
       var d = {};
       DRAFT_FIELDS.forEach(function (id) { var el = document.getElementById(id); if (el) d[id] = el.value; });
       d.items = picked(resTypeInput.value).map(function (it) { return it.id; });
+      d.visit_session = visitSession();
       var m = document.querySelector('.pay-card input:checked'); d.payment_method = m ? m.value : '';
       sessionStorage.setItem(DRAFT_KEY, JSON.stringify(d));
     } catch (e) { /* storage unavailable */ }
@@ -1723,6 +1797,8 @@
     if (draftList && Array.isArray(draft.items)) {
       draftList.querySelectorAll('input[data-item]').forEach(function (cb) { cb.checked = draft.items.indexOf(cb.value) !== -1; });
     }
+    var ses = draft.visit_session && document.getElementById('visit_' + draft.visit_session);
+    if (ses) ses.checked = true;
     if (draft.payment_method) {
       var r = document.querySelector('.pay-card input[value="' + draft.payment_method + '"]');
       if (r) { r.checked = true; r.dispatchEvent(new Event('change')); }
@@ -1739,14 +1815,18 @@
       start: checkIn, end: checkOut, nightly: true, sameDay: true, blocked: blockedFor('room'), min: today
     });
     pickers.cottage = BrDatePicker.create(document.getElementById('cottageCal'), {
-      start: cottageDateEl, blocked: blockedFor('cottage'), min: today
+      start: cottageDateEl, blocked: blockedFor('cottage'), min: today,
+      hours: function () { return [cottageStartEl.value, cottageEndEl.value]; }
     });
     pickers.event = BrDatePicker.create(document.getElementById('eventCal'), {
       start: document.getElementById('eventDate'), blocked: blockedFor(resTypeInput.value === 'venue' ? 'venue' : 'event'), min: today,
+      hours: function () { return [document.getElementById('eventStartTime').value, document.getElementById('eventEndTime').value]; },
       note: 'Event packages on their own aren’t tied to one room; booked days shown are for the venue you choose.'
     });
   }
-  ['cottageStartTime', 'cottageEndTime'].forEach(function (id) { var el = document.getElementById(id); if (el) el.addEventListener('change', checkAvailability); });
+  [['cottageStartTime', 'cottage'], ['cottageEndTime', 'cottage'], ['eventStartTime', 'event'], ['eventEndTime', 'event']].forEach(function (p) {
+    document.getElementById(p[0]).addEventListener('change', function () { if (pickers[p[1]]) pickers[p[1]].render(); checkAvailability(); });
+  });
 
   /* ── Add-ons chosen on the package page (?addon=Name&addon=Name) ────────── */
   var addonsApplied = false;

@@ -146,7 +146,6 @@
     <div class="hm-empty-text">
       <h2 class="hm-empty-title" id="emptyHeading">No trips planned yet</h2>
       <p>Pick a room for the night, a cottage for a beach day, or the function hall for a celebration. You’ll see the total and the <%= downpaymentPercent %>% downpayment before you submit anything.</p>
-      <a href="/portal/calendar" class="pt-link-more">Check the availability calendar <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
     </div>
   </section>
   <% } else { %>

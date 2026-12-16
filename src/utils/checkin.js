@@ -70,7 +70,7 @@ async function loadContext(reservationId) {
     FROM reservations r JOIN customers c ON c.id = r.customer_id WHERE r.id = ?
   `).get(reservationId);
   if (!r) return null;
-  const items = await db.prepare('SELECT item_type, item_id, item_name FROM reservation_items WHERE reservation_id = ? ORDER BY id').all(r.id);
+  const items = await db.prepare('SELECT item_type, item_id, item_name FROM reservation_items WHERE reservation_id = ? AND item_type <> \'entrance\' ORDER BY id').all(r.id);
   const checkIn = await db.prepare(`
     SELECT ci.checked_in_at, ci.method, u.first_name AS by_first, u.last_name AS by_last
     FROM check_ins ci LEFT JOIN users u ON u.id = ci.checked_in_by

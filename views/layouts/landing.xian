@@ -117,7 +117,7 @@
   </div>
   <nav aria-label="Main (mobile)">
     <% for (const [href, label] of _nav) { %><a href="<%= _h + href %>"><%= label %></a><% } %>
-    <a href="/portal/calendar">Availability calendar</a>
+    
     <a href="<%= _h %>#how-to-book">How booking works</a>
   </nav>
   <div class="mobile-menu-actions">
@@ -158,7 +158,7 @@
       <a href="/portal/rooms">Rooms</a>
       <a href="/portal/cottages">Cottages</a>
       <a href="/portal/venues">Function hall &amp; event packages</a>
-      <a href="/portal/calendar">Availability calendar</a>
+      
     </nav>
     <div>
       <h2 class="footer-head">Good to know</h2>
@@ -194,7 +194,7 @@
   const _unread = unreadNotifCount || 0;
   const _tabs = _isCustomer
     ? [['/', 'fa-house', 'Home'], ['/portal/book', 'fa-calendar-plus', 'Book'], ['/portal/my-reservations', 'fa-suitcase-rolling', 'Trips'], ['/portal/notifications', 'fa-bell', 'Alerts']]
-    : [['/', 'fa-house', 'Home'], ['/portal/rooms', 'fa-bed', 'Rooms'], ['/portal/calendar', 'fa-calendar-days', 'Availability'],
+    : [['/', 'fa-house', 'Home'], ['/portal/rooms', 'fa-bed', 'Rooms'], ['/portal/cottages', 'fa-umbrella-beach', 'Cottages'],
        _isStaff ? ['/dashboard', 'fa-gauge-high', 'Dashboard'] : ['/auth/login', 'fa-right-to-bracket', 'Sign in']];
 %>
 <nav class="m-tabbar m-only" aria-label="Quick links">

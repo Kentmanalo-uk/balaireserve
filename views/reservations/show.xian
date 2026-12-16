@@ -111,6 +111,7 @@
         <div><dt>Time</dt><dd><%= reservation.start_time || '—' %> – <%= reservation.end_time || '—' %></dd></div>
         <% } %>
         <div><dt>Type</dt><dd><%= typeLabel(reservation.reservation_type) %></dd></div>
+        <% if (reservation.visit_session) { %><div><dt>Visit</dt><dd><%= reservation.visit_session === 'night' ? 'Night Swimming' : 'Day Tour' %></dd></div><% } %>
         <div><dt>Guests</dt><dd><%= reservation.num_guests %></dd></div>
         <div><dt>Source</dt><dd><%= reservation.source === 'walk_in' ? 'Walk-in' : titleCase(reservation.source) %></dd></div>
         <div><dt>Payment method</dt><dd><%= reservation.payment_method ? methodLabel(reservation.payment_method) : '—' %></dd></div>

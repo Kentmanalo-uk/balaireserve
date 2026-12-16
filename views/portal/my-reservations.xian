@@ -46,7 +46,6 @@
       <p>When you book a room, cottage, venue or event package, it appears here with its payment steps and check-in QR.</p>
       <div class="d-flex flex-wrap gap-2">
         <a href="/portal/rooms" class="btn btn-secondary-quiet">Explore stays</a>
-        <a href="/portal/calendar" class="btn btn-secondary-quiet">Availability calendar</a>
       </div>
     </div>
   </div>

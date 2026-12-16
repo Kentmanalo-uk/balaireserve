@@ -50,6 +50,7 @@
     this.b = o.end || null;
     this.range = !!this.b;
     this.nightly = !!o.nightly;
+    this.hours = o.hours || null;   // () => [timeIn, timeOut]: days booked during these hours can't be picked
     this.sameDay = !!o.sameDay;   // rooms: picking the check-in day again = a same-day (day use) stay
     this.blocked = Array.isArray(o.blocked) ? o.blocked : [];
     var today = localToday();
@@ -125,10 +126,10 @@
     return this.blocked.some(function (b) { return b.start <= d && d < b.end; });
   };
   Picker.prototype.dayInfo = function (d) {       // cottages / venue: whole day or some hours
-    var full = false, parts = [];
+    var full = false, parts = [], h = this.hours ? this.hours() : null;
     this.blocked.forEach(function (b) {
       if (!(b.start <= d && d <= (b.end || b.start))) return;
-      if (b.from && b.to) parts.push(b); else full = true;
+      if (b.from && b.to) { parts.push(b); if (h && h[0] && h[1] && b.from < h[1] && b.to > h[0]) full = true; } else full = true;
     });
     return { full: full, parts: parts };
   };

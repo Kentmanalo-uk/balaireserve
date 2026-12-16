@@ -36,7 +36,6 @@
     ['/portal/rooms', 'Rooms'],
     ['/portal/cottages', 'Cottages'],
     ['/portal/venues', 'Venue & events'],
-    ['/portal/calendar', 'Availability'],
   ];
   const _accountLinks = [
     ['/portal/my-reservations', 'My reservations'],
@@ -230,7 +229,7 @@
   <%
     const _tabs = currentUser
       ? [['/portal', 'fa-house', 'Home'], ['/portal/book', 'fa-calendar-plus', 'Book'], ['/portal/my-reservations', 'fa-suitcase-rolling', 'Trips'], ['/portal/notifications', 'fa-bell', 'Alerts']]
-      : [['/', 'fa-house', 'Home'], ['/portal/rooms', 'fa-bed', 'Rooms'], ['/portal/calendar', 'fa-calendar-days', 'Availability'], ['/auth/login', 'fa-right-to-bracket', 'Sign in']];
+      : [['/', 'fa-house', 'Home'], ['/portal/rooms', 'fa-bed', 'Rooms'], ['/auth/login', 'fa-right-to-bracket', 'Sign in']];
   %>
   <nav class="m-tabbar m-only" aria-label="Quick links">
     <% for (const [href, icon, label] of _tabs) { const _on = href === '/portal' ? _isHome : href !== '/' && (_path === href || _path.indexOf(href + '/') === 0); %>
@@ -261,7 +260,6 @@
           <li><a href="/portal/rooms">Rooms</a></li>
           <li><a href="/portal/cottages">Cottages</a></li>
           <li><a href="/portal/venues">Venue &amp; events</a></li>
-          <li><a href="/portal/calendar">Availability</a></li>
         </ul>
       </div>
       <div>

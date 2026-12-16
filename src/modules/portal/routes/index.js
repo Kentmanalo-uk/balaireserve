@@ -17,6 +17,8 @@ const { generateBookingRef }       = require('../../../utils/bookingRef');
 const { generateReservationQR }    = require('../../../utils/qrGenerator');
 const { notifyAllAdmins, notifyUser } = require('../../../utils/notifications');
 const { validateGcashScreenshot }     = require('../../../utils/gcashValidator');
+const entrance                        = require('../../../utils/entranceFees');
+const { amountQr }                    = require('../../../utils/qrPh');
 const { calculateCottageTotal, validateCottageTimeRange } = require('../../../utils/cottagePricing');
 const { publicSettings } = require('../../../utils/publicSettings');
 const checkin = require('../../../utils/checkin');
@@ -429,7 +431,8 @@ router.get('/book', requireCustomer, async (req, res) => {
   const ps = {};
   for (const r of policyRows) ps[r.key] = r.value || '';
   const terms = { resortName: ps.resort_name || 'Balai Miciano Resort', downpaymentPercent: getDownpaymentPercent(ps.downpayment_percent), checkInTime: ps.check_in_time || '14:00', checkOutTime: ps.check_out_time || '12:00', cancellationPolicy: ps.cancellation_policy || 'Cancellations made 7 days before the reservation date are eligible for a 50% refund. No refund for cancellations within 48 hours of the reservation date.' };
-  res.render('portal/book', { title: 'Book Now – Balai-Reserve', layout: 'layouts/portal', rooms: guestRooms, venues: guestVenues, packages: guestPackages, cottages: guestCottages, filters: { type, item_id, package_id, checkin, checkout, date, start_time, end_time, guests }, selectedItem, lockedSelection: !!(selectedItem && ['room','venue','cottage'].includes(type)), terms, errors: [], old: {} });
+  const entranceRates = await entrance.entranceRates();
+  res.render('portal/book', { entranceRates, title: 'Book Now – Balai-Reserve', layout: 'layouts/portal', rooms: guestRooms, venues: guestVenues, packages: guestPackages, cottages: guestCottages, filters: { type, item_id, package_id, checkin, checkout, date, start_time, end_time, guests }, selectedItem, lockedSelection: !!(selectedItem && ['room','venue','cottage'].includes(type)), terms, errors: [], old: {} });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -552,7 +555,10 @@ router.post('/book',
     const itemIds    = isMulti ? bookingItems.parseIdList(req.body.item_ids ?? req.body['item_ids[]'] ?? (first(req.body.item_id) || first(req.body.cottage_item_id) || first(req.body.venue_item_id))) : [];
     let   venueId    = !isMulti && item_id ? parseInt(item_id, 10) : null;
     const pkgId      = package_id ? parseInt(package_id, 10) : null;
-    const guestCount = parseInt(num_guests, 10) || 1;
+    // Room, cottage and venue bookings: Day Tour / Night Swimming plus who is coming (the guest count).
+    const visit      = isMulti ? entrance.readVisit(req.body) : null;
+    if (visit?.error) { req.session.flash = { error: visit.error }; return res.redirect('/portal/book'); }
+    const guestCount = visit ? visit.guests : (parseInt(num_guests, 10) || 1);
     const ciDate     = (check_in_date  || '').trim() || null;
     const coDate     = (check_out_date || '').trim() || null;
     const evDate     = (event_date     || '').trim() || null;
@@ -610,8 +616,10 @@ router.post('/book',
       return res.redirect('/portal/book');
     }
 
-    const totalAmt = await calculateServerTotal(reservation_type, chosen, venueId, pkgId, ciDate, coDate, stTime, enTime, selectedInclusions);
-    if (totalAmt <= 0) { req.session.flash = { error: 'Could not calculate the booking price. Please select a valid room, venue, or package.' }; return res.redirect('/portal/book'); }
+    const itemsAmt = await calculateServerTotal(reservation_type, chosen, venueId, pkgId, ciDate, coDate, stTime, enTime, selectedInclusions);
+    const fee      = visit ? entrance.entranceFee(await entrance.entranceRates(), visit) : null;
+    const totalAmt = itemsAmt + (fee ? fee.total : 0);
+    if (itemsAmt <= 0) { req.session.flash = { error: 'Could not calculate the booking price. Please select a valid room, venue, or package.' }; return res.redirect('/portal/book'); }
 
     const downpaymentSetting = await db.prepare("SELECT value FROM settings WHERE `key` = 'downpayment_percent'").get();
     const downpaymentPercent = getDownpaymentPercent(downpaymentSetting?.value);
@@ -697,6 +705,11 @@ router.post('/book',
         await db.prepare(`UPDATE ${table} SET status='reserved', updated_at=NOW() WHERE id=? AND status IN ('available','reserved')`).run(row.id);
       }
 
+      if (visit) {
+        await db.prepare('UPDATE reservations SET visit_session = ? WHERE id = ?').run(visit.session, newId);
+        await entrance.saveEntranceLines(newId, fee);
+      }
+
       // Rooms and cottages that come with the package: noted on the booking for staff to set aside.
       const setAside = pkgPlaces.filter(pl => pl.item_type !== 'venue');
       if (setAside.length) {
@@ -752,6 +765,22 @@ router.post('/book',
 // ═══════════════════════════════════════════════════════════════════════════
 // POST /portal/my-reservations/:id/submit-payment
 // ═══════════════════════════════════════════════════════════════════════════
+// Reads the reference number off a GCash receipt as soon as the guest picks it, to pre-fill the form.
+// The picture is not kept here; it is uploaded and checked again when the form is submitted.
+router.post('/my-reservations/:id/read-receipt', requireCustomer, proofUpload.single('proof_image'), async (req, res) => {
+  let refNo = null;
+  try {
+    const owns = req.file && await db.prepare('SELECT 1 FROM reservations r JOIN customers c ON c.id = r.customer_id WHERE r.id = ? AND c.user_id = ?')
+      .get(req.params.id, req.session.user.id);
+    if (owns) refNo = (await validateGcashScreenshot(req.file.path)).extracted?.refNo || null;
+  } catch (error) {
+    console.error('[Portal] Could not read the receipt:', error.message);
+  } finally {
+    removeUploadedProof(req.file);
+  }
+  res.set('Cache-Control', 'no-store').json({ refNo });
+});
+
 router.post('/my-reservations/:id/submit-payment', requireCustomer, proofUpload.single('proof_image'), async (req, res) => {
   const user = req.session.user;
   const customer = await db.prepare('SELECT * FROM customers WHERE user_id = ?').get(user.id);
@@ -933,6 +962,13 @@ router.get('/my-reservations/:id', requireCustomer, async (req, res) => {
   const balance = totalAmount - amountPaid;
   const isFullyPaid = totalAmount > 0 && balance <= 0;
   const hasAnyPayment = amountPaid > 0;
+  // A copy of the resort's GCash QR carrying exactly what is due now (null: show the uploaded QR).
+  let payQr = null;
+  const qrPath = res.locals.paymentInfo.gcash_qr_path;
+  if ((reservation.payment_method || 'gcash') === 'gcash' && qrPath && ['awaiting_payment', 'pending'].includes(reservation.status)) {
+    const dpDue = reservation.downpayment_req > 0 ? Number(reservation.downpayment_req) : Math.ceil(totalAmount * res.locals.downpaymentPercent / 100);
+    payQr = await amountQr(uploadFileFromUrl(qrPath), amountPaid > 0 ? balance : dpDue);
+  }
   const qrCode = await db.prepare('SELECT * FROM qr_codes WHERE reservation_id = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').get(reservation.id);
   const pendingProof = await db.prepare("SELECT * FROM payments WHERE reservation_id = ? AND submitted_by = 'customer' AND status = 'received' ORDER BY created_at DESC LIMIT 1").get(reservation.id);
   const feedback = await db.prepare('SELECT * FROM feedback WHERE reservation_id = ? AND customer_id = ?').get(reservation.id, customer.id);
@@ -951,7 +987,7 @@ router.get('/my-reservations/:id', requireCustomer, async (req, res) => {
   // Time-in / time-out for the "You're checked in" card.
   const ckCtx = await checkin.loadContext(reservation.id);
   const stayTimes = ckCtx ? { checkedInAt: ckCtx.checkIn ? checkin.utcIso(ckCtx.checkIn.checked_in_at) : null, checkedOutAt: ckCtx.checkOut ? checkin.utcIso(ckCtx.checkOut.checked_out_at) : null, dueOut: checkin.dueOut(ckCtx) } : {};
-  res.render('portal/reservation-detail', { title: 'Booking ' + reservation.booking_ref, layout: 'layouts/portal', reservation, items, payments, qrCode, amountPaid, totalAmount, balance, isFullyPaid, hasAnyPayment, pendingProof, feedback, customer, refundRequest, canRequestRefund, rejectedProof, cancellationPolicy, statusHistory, paymentActivity, itemPhoto, stayTimes });
+  res.render('portal/reservation-detail', { payQr, title: 'Booking ' + reservation.booking_ref, layout: 'layouts/portal', reservation, items, payments, qrCode, amountPaid, totalAmount, balance, isFullyPaid, hasAnyPayment, pendingProof, feedback, customer, refundRequest, canRequestRefund, rejectedProof, cancellationPolicy, statusHistory, paymentActivity, itemPhoto, stayTimes });
 });
 
 // Small status check for the booking page: it notices the moment the guest is checked in (by scanning the
@@ -1073,30 +1109,9 @@ router.post('/inquire', [
   res.redirect(req.session?.user ? '/portal/my-inquiries' : '/portal/inquire');
 });
 
-router.get('/calendar', requireCustomerOrGuest, async (req, res) => {
-  res.render('portal/calendar', { title: 'Availability Calendar – Balai-Reserve', layout: 'layouts/portal' });
-});
-
-router.get('/calendar/feed', requireCustomerOrGuest, async (req, res) => {
-  const ACTIVE = "r.status NOT IN ('cancelled','rejected','completed','no_show')";
-  const stays = await db.prepare(`SELECT r.reservation_type, r.status, r.check_in_date, r.check_out_date, ri.item_name FROM reservations r LEFT JOIN reservation_items ri ON ri.reservation_id = r.id AND ri.item_type IN ('room','cottage') WHERE r.reservation_type IN ('room','cottage') AND r.check_in_date IS NOT NULL AND ${ACTIVE}`).all();
-  // Venue / event bookings span check-in..check-out; older rows only have event_date.
-  const venueEvents = await db.prepare(`SELECT r.reservation_type, r.status, COALESCE(r.check_in_date, r.event_date) AS start_date, COALESCE(r.check_out_date, r.check_in_date, r.event_date) AS end_date, ri.item_name FROM reservations r LEFT JOIN reservation_items ri ON ri.reservation_id = r.id AND ri.item_type = 'venue' WHERE r.reservation_type IN ('venue','event') AND COALESCE(r.check_in_date, r.event_date) IS NOT NULL AND ${ACTIVE}`).all();
-  const colorFor = (t) => t === 'room' ? '#6366f1' : t === 'cottage' ? '#f97316' : '#10b981';
-  // Pencil bookings and bookings on hold still block their dates, with their own colour and label.
-  const HELD = { pencil: { label: 'Pencil Booking', color: '#a855f7' }, on_hold: { label: 'On Hold', color: '#475569' } };
-  const nextDay = (d) => { const x = new Date(String(d).slice(0, 10) + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); };
-  const events = [];
-  const push = (name, status, type, start, end) => {
-    const held = HELD[status];
-    events.push({ title: name + ' — ' + (held ? held.label : 'Booked'), start, end, allDay: true, color: held ? held.color : colorFor(type), display: 'block', extendedProps: { status: held ? status : 'booked' } });
-  };
-  // All-day end dates are exclusive: rooms free up on the check-out day, cottages are used through it.
-  for (const s of stays) push(s.item_name ? s.item_name : (s.reservation_type === 'cottage' ? 'Cottage' : 'Room'), s.status, s.reservation_type, s.check_in_date,
-    s.reservation_type === 'cottage' ? nextDay(s.check_out_date || s.check_in_date) : (s.check_out_date || s.check_in_date));
-  for (const v of venueEvents) push(v.item_name ? v.item_name : (v.reservation_type === 'event' ? 'Event' : 'Venue'), v.status, v.reservation_type === 'event' ? 'event' : 'venue', v.start_date, nextDay(v.end_date));
-  res.json(events);
-});
+// The guest availability calendar was removed (client request): booked dates are blocked in the date
+// pickers instead. Old links land on the rooms list.
+router.get('/calendar', (req, res) => res.redirect('/portal/rooms'));
 
 router.get('/my-inquiries', requireCustomer, async (req, res) => {
   const customer = await db.prepare('SELECT * FROM customers WHERE user_id = ?').get(req.session.user.id);

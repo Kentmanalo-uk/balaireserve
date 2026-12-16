@@ -384,7 +384,12 @@
                     <dd><span class="pay-acct"><span class="acct-ref"><%= ref %></span><button type="button" class="copy-btn" data-copy="<%= ref %>" aria-label="Copy booking reference <%= ref %>"><i class="far fa-copy" aria-hidden="true"></i>Copy reference</button></span></dd>
                   </dl>
                   <div class="pay-qr" data-pay-qr="<%= chosenMethod %>">
-                    <% if (qr) { %>
+                    <% if (payQr && chosenMethod === 'gcash') { %>
+                    <figure class="mb-0">
+                      <a href="<%= payQr %>" data-lightbox="<%= payQr %>" data-lightbox-title="GCash QR for <%= formatPeso(amountNow) %>" class="pay-qr-link"><img src="<%= payQr %>" alt="GCash QR code for <%= formatPeso(amountNow) %>" width="240" height="240" /></a>
+                      <figcaption>Scan with GCash · amount <strong><%= formatPeso(amountNow) %></strong><br /><a href="<%= qr %>" target="_blank" rel="noopener">Not scanning? Use the resort’s QR and type the amount</a></figcaption>
+                    </figure>
+                    <% } else if (qr) { %>
                     <figure class="mb-0">
                       <a href="<%= qr %>" data-lightbox="<%= qr %>" data-lightbox-title="<%= appName %> QR code" class="pay-qr-link"><img src="<%= qr %>" alt="<%= appName %> QR code for <%= nm %>" data-hide-on-error width="240" height="240" /></a>
                       <figcaption>Scan with the <%= appName %> app · tap to enlarge</figcaption>
@@ -461,6 +466,28 @@
                     <span class="proof-drop-icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up"></i></span>
                     <input type="file" name="proof_image" id="proofImageInput" class="form-control"
                       accept="<%= isGcash ? 'image/jpeg,image/png,image/webp' : 'image/jpeg,image/png,image/webp,application/pdf,.pdf' %>" <%= isGcash ? 'required' : '' %> aria-describedby="proofHint" />
+                    <% if (isGcash) { %>
+                    <script>
+                    (function () {
+                      var file = document.getElementById('proofImageInput'), ref = document.getElementById('referenceNumber');
+                      var filled = '';
+                      file.addEventListener('change', function () {
+                        if (!file.files[0] || (ref.value && ref.value !== filled)) return;   // never overwrite what was typed
+                        var hint = document.getElementById('refHint'), data = new FormData();
+                        data.append('proof_image', file.files[0]);
+                        if (hint) hint.textContent = 'Reading the reference number from your receipt…';
+                        fetch('/portal/my-reservations/<%= reservation.id %>/read-receipt', { method: 'POST', body: data, credentials: 'same-origin' })
+                          .then(function (r) { return r.json(); })
+                          .then(function (j) {
+                            if (ref.value && ref.value !== filled) return;
+                            ref.value = filled = j.refNo || '';
+                            if (hint) hint.textContent = j.refNo ? 'Filled in from your receipt. Please check it.' : 'We couldn’t read it. Type the reference number from your receipt.';
+                          })
+                          .catch(function () { if (hint) hint.textContent = 'Type the reference number from your receipt.'; });
+                      });
+                    })();
+                    </script>
+                    <% } %>
                     <div class="form-text" id="proofHint">
                       <%= isGcash ? 'JPG, PNG or WebP image of the GCash receipt' : 'JPG, PNG, WebP or PDF' %>, up to 10 MB. Make sure the amount, date and reference are readable.
                     </div>
@@ -649,6 +676,7 @@
           <dt>Date</dt><dd><%= formatDate(stayDate, 'ddd, MMM D, YYYY') %></dd>
           <% if (reservation.start_time) { %><dt>Time</dt><dd><%= t12(reservation.start_time) %><%= reservation.end_time ? ' – ' + t12(reservation.end_time) : '' %></dd><% } %>
           <% } %>
+          <% if (reservation.visit_session) { %><dt>Visit</dt><dd><%= reservation.visit_session === 'night' ? 'Night Swimming' : 'Day Tour' %></dd><% } %>
           <dt>Guests</dt><dd><%= reservation.num_guests %></dd>
           <dt>Payment method</dt><dd><%= chosenPmLabel %></dd>
           <dt>Booked on</dt><dd><%= formatDate(reservation.created_at) %></dd>

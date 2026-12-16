@@ -41,7 +41,7 @@ async function deskLists() {
     SELECT r.id, r.booking_ref, r.reservation_type, r.status, r.payment_status, r.num_guests,
            r.check_in_date, r.check_out_date, r.event_date, r.start_time, r.end_time,
            c.first_name, c.last_name,
-           (SELECT GROUP_CONCAT(ri.item_name SEPARATOR ', ') FROM reservation_items ri WHERE ri.reservation_id = r.id) AS items
+           (SELECT GROUP_CONCAT(ri.item_name SEPARATOR ', ') FROM reservation_items ri WHERE ri.reservation_id = r.id AND ri.item_type <> 'entrance') AS items
     FROM reservations r JOIN customers c ON c.id = r.customer_id
     WHERE COALESCE(r.check_in_date, r.event_date) = ? AND r.status IN ('pending','awaiting_payment','confirmed','pencil','on_hold')
     ORDER BY COALESCE(r.start_time, '99:99'), r.id
@@ -50,7 +50,7 @@ async function deskLists() {
     SELECT r.id, r.booking_ref, r.reservation_type, r.payment_status, r.num_guests, r.total_amount,
            r.check_in_date, r.check_out_date, r.event_date, r.start_time, r.end_time,
            c.first_name, c.last_name,
-           (SELECT GROUP_CONCAT(ri.item_name SEPARATOR ', ') FROM reservation_items ri WHERE ri.reservation_id = r.id) AS items,
+           (SELECT GROUP_CONCAT(ri.item_name SEPARATOR ', ') FROM reservation_items ri WHERE ri.reservation_id = r.id AND ri.item_type <> 'entrance') AS items,
            (SELECT ci.checked_in_at FROM check_ins ci WHERE ci.reservation_id = r.id ORDER BY ci.id DESC LIMIT 1) AS checked_in_at,
            (SELECT ci.method FROM check_ins ci WHERE ci.reservation_id = r.id ORDER BY ci.id DESC LIMIT 1) AS checkin_method
     FROM reservations r JOIN customers c ON c.id = r.customer_id

@@ -369,6 +369,30 @@
     </div>
   </section>
 
+  <section class="ap-section" aria-labelledby="setEntranceHeading">
+    <div class="ap-section-intro">
+      <h2 id="setEntranceHeading">Entrance fees</h2>
+      <p>Charged per person on room, cottage and venue bookings, and added to the total and the downpayment.</p>
+    </div>
+    <div class="ap-section-body">
+      <div class="row g-3">
+        <% for (const [ses, sesLabel] of [['day', 'Day Tour'], ['night', 'Night Swimming']]) { %>
+        <% for (const [kind, kindLabel, dayDef, nightDef] of [['adult', 'Adult', 120, 140], ['kid', 'Kid', 100, 120], ['senior', 'Senior', 100, 120]]) { %>
+        <% const rk = 'entrance_' + ses + '_' + kind; %>
+        <div class="col-sm-4">
+          <label class="form-label" for="<%= rk %>"><%= sesLabel %>: <%= kindLabel %></label>
+          <div class="input-group">
+            <span class="input-group-text">₱</span>
+            <input type="number" name="<%= rk %>" id="<%= rk %>" class="form-control" min="0" step="0.01"
+              value="<%= siteSettings[rk] || (ses === 'day' ? dayDef : nightDef) %>" />
+          </div>
+        </div>
+        <% } %>
+        <% } %>
+      </div>
+    </div>
+  </section>
+
   <section class="ap-section" aria-labelledby="setCancelHeading">
     <div class="ap-section-intro">
       <h2 id="setCancelHeading">Cancellation policy</h2>

@@ -169,6 +169,25 @@
           <div class="field-error d-none" id="scheduleError" role="alert"></div>
         </div>
       </div>
+      <%# Day Tour / Night Swimming with entrance fees (rooms, cottages, venues) %>
+      <div class="row g-3 mt-1" id="visitFields" hidden>
+        <div class="col-md-6">
+          <label class="form-label" for="visitSession">Day Tour or Night Swimming</label>
+          <select name="visit_session" id="visitSession" class="form-select">
+            <option value="">No entrance fee</option>
+            <% for (const [ses, sesLabel] of [['day', 'Day Tour'], ['night', 'Night Swimming']]) { %>
+            <option value="<%= ses %>" <%= old.visit_session === ses ? 'selected' : '' %>><%= sesLabel %> – adults <%= formatPeso(entranceRates[ses].adult) %>, kids <%= formatPeso(entranceRates[ses].kid) %>, seniors <%= formatPeso(entranceRates[ses].senior) %></option>
+            <% } %>
+          </select>
+        </div>
+        <% for (const [field, fieldLabel] of [['adults', 'Adults'], ['kids', 'Kids'], ['seniors', 'Seniors']]) { %>
+        <div class="col-4 col-md-2">
+          <label class="form-label" for="visit_<%= field %>"><%= fieldLabel %></label>
+          <input type="number" name="<%= field %>" id="visit_<%= field %>" class="form-control visit-count" value="<%= old[field] || 0 %>" min="0" max="500" step="1" inputmode="numeric" />
+        </div>
+        <% } %>
+        <div class="col-12"><div class="form-text" id="visitFeeText" aria-live="polite"></div></div>
+      </div>
     </section>
 
     <!-- 4. Amount and payment -->
@@ -330,7 +349,31 @@
     return it.price;
   }
   // Rooms: nightly price × nights, per room. Cottages, venues and packages: flat price each.
+  /* Entrance fees: session × adults, kids, seniors (the server charges the same). */
+  var RATES = <%- JSON.stringify(entranceRates) %>;
+  var visitSession = document.getElementById('visitSession');
+  function isVisitType() { return /^(room|cottage|venue)$/.test(resType.value); }
+  function visitCount(k) { var n = parseInt(document.getElementById('visit_' + k).value, 10); return n > 0 ? n : 0; }
+  function visitFee() {
+    var r = isVisitType() && RATES[visitSession.value];
+    return r ? visitCount('adults') * r.adult + visitCount('kids') * r.kid + visitCount('seniors') * r.senior : 0;
+  }
+  function syncVisit() {
+    var on = isVisitType(), box = document.getElementById('visitFields'), ng = document.getElementById('numGuests');
+    box.hidden = !on;
+    box.querySelectorAll('input, select').forEach(function (f) { f.disabled = !on; });
+    var people = visitCount('adults') + visitCount('kids') + visitCount('seniors');
+    ng.readOnly = on && !!visitSession.value;
+    if (ng.readOnly && people) ng.value = people;
+    var fee = visitFee();
+    document.getElementById('visitFeeText').textContent = fee ? 'Entrance fee ₱' + fee.toLocaleString('en-PH') + ', included in the total below.' : '';
+  }
+
   function computedTotal() {
+    var base = itemsTotal();
+    return base > 0 ? base + visitFee() : base;
+  }
+  function itemsTotal() {
     var type = resType.value;
     var sum = pickedItems().reduce(function (s, it) { return s + itemPrice(it); }, 0);
     if (type === 'room' || type === 'cottage') return sum;
@@ -401,7 +444,9 @@
     return !msg;
   }
 
-  resType.addEventListener('change', function () { toggleFields(); fillTotal(false); checkSchedule(); refreshAvailability(); syncCount(); });
+  document.getElementById('visitFields').addEventListener('input', function () { syncVisit(); fillTotal(false); });
+  visitSession.addEventListener('change', function () { syncVisit(); fillTotal(false); });
+  resType.addEventListener('change', function () { toggleFields(); syncVisit(); fillTotal(false); checkSchedule(); refreshAvailability(); syncCount(); });
   form.querySelectorAll('.item-checklist input[data-item]').forEach(function (cb) {
     cb.addEventListener('change', function () { syncCount(); var l = activeList(); if (l) showListError(l, ''); });
   });
@@ -535,6 +580,7 @@
   document.getElementById('recalcTotal').addEventListener('click', function () { setTimeout(syncOverride, 0); });
 
   toggleFields();
+  syncVisit();
   if (!totalTouched) fillTotal(false);
   syncOverride();
   syncCount();

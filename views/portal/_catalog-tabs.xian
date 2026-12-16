@@ -4,5 +4,4 @@
   <a href="/portal/cottages" <%- currentPath === '/portal/cottages' ? 'aria-current="page"' : '' %>>Cottages</a>
   <a href="/portal/venues" <%- currentPath === '/portal/venues' ? 'aria-current="page"' : '' %>>Venues</a>
   <a href="/portal/venues#packages">Event packages</a>
-  <a href="/portal/calendar" <%- currentPath === '/portal/calendar' ? 'aria-current="page"' : '' %>>Availability calendar</a>
 </nav>

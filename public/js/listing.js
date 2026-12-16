@@ -423,9 +423,18 @@
         end: endSel ? document.querySelector(endSel) : null,
         nightly: box.hasAttribute('data-dp-nightly'),
         sameDay: box.hasAttribute('data-dp-nightly'),
+        // Cottages and venues: a date booked during the chosen hours can't be picked.
+        hours: box.hasAttribute('data-dp-nightly') ? null : function () {
+          var a = document.getElementById('bpStart'), b = document.getElementById('bpEnd');
+          return a && b ? [a.value, b.value] : null;
+        },
         blocked: blocked,
         min: (host && host.getAttribute('data-today')) || start.min || '',
         months: months ? parseInt(months, 10) : 'auto'
+      });
+      ['bpStart', 'bpEnd'].forEach(function (id) {
+        var t = document.getElementById(id);
+        if (t && box.__dp) t.addEventListener('change', function () { box.__dp.render(); });
       });
     });
   }

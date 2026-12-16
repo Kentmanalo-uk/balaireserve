@@ -158,6 +158,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   booking_ref       VARCHAR(50) NOT NULL UNIQUE,
   customer_id       INT NOT NULL,
   reservation_type  VARCHAR(20) NOT NULL,   -- room | venue | event | cottage
+  visit_session     VARCHAR(10),            -- day | night (Day Tour / Night Swimming)
   check_in_date     DATE,
   check_out_date    DATE,
   event_date        DATE,

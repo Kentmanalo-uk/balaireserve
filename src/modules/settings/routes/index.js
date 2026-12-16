@@ -13,6 +13,7 @@ const db      = require('../../../config/database');
 const { uploadDir, uploadFileFromUrl } = require('../../../config/paths');
 const { requireAuth, requireRole } = require('../../../middleware/auth');
 const mailer  = require('../../../utils/mailer');
+const entrance = require('../../../utils/entranceFees');
 const { isPlaceholder, bankAccounts, buildBankAccounts } = require('../../../utils/paymentAccounts');
 
 const router     = express.Router();
@@ -294,6 +295,14 @@ router.post('/booking', requireAuth, ADMIN_ONLY, async (req, res) => {
     await saveSetting('downpayment_percent', (downpayment_percent || '50').trim());
     await saveSetting('cancellation_policy', (cancellation_policy || '').trim());
     await saveSetting('guest_booking_enabled', guest_booking_enabled === '1' ? '1' : '0');
+    // Entrance rates; a blank or invalid box keeps the saved one.
+    for (const session of Object.keys(entrance.SESSIONS)) {
+      for (const [, kind] of entrance.GUEST_KINDS) {
+        const key = entrance.rateKey(session, kind);
+        const raw = String(req.body[key] ?? '').trim();
+        if (raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0) await saveSetting(key, raw);
+      }
+    }
   });
   req.session.flash = { success: 'Booking settings saved.' };
   res.redirect('/settings?tab=booking');

@@ -15,6 +15,7 @@ const { FINAL_RESERVATION_STATUSES } = require('../../../utils/reservationAvaila
 const { statusLabel, formatDate } = require('../../../xianfire/helpers');
 const { attachPlaces, loadPlaces, placeText } = require('../../../utils/eventPackages');
 const items_ = require('../../../utils/bookingItems');
+const entrance = require('../../../utils/entranceFees');
 const { findBookingConflict, isWholeDayItem } = items_;
 
 const router = express.Router();
@@ -167,7 +168,7 @@ function readWalkInForm(body) {
   const f = {};
   for (const key of ['customer_id','guest_first_name','guest_last_name','guest_phone','guest_email','reservation_type','venue_id','package_id',
     'check_in_date','check_out_date','start_time','end_time','num_guests','payment_method',
-    'total_amount','downpayment_req','payment_now','initial_status','special_requests']) {
+    'total_amount','downpayment_req','payment_now','initial_status','special_requests','visit_session','adults','kids','seniors']) {
     f[key] = field(body[key]);
   }
   f.notes = normalizeNotes(body.notes);
@@ -202,6 +203,7 @@ async function renderWalkInForm(res, { old = {}, errors = [] } = {}) {
   const packages  = await attachPlaces(await db.prepare(`SELECT * FROM event_packages WHERE is_active = 1 ORDER BY name, id`).all());
   if (!Array.isArray(old.item_ids)) old.item_ids = [];
   res.render('reservations/form', {
+    entranceRates: await entrance.entranceRates(),
     title: 'New Reservation',
     layout: 'layouts/main',
     reservation: null, linkedCustomer, rooms, cottages, venues, packages,
@@ -290,6 +292,18 @@ router.post('/', requireAuth, requireRole('admin','staff'), async (req, res) => 
   }
   if (!['room','cottage','venue','event'].includes(type)) errors.push({ msg: 'Select a reservation type.' });
 
+  // Day Tour / Night Swimming with entrance fees (optional at the desk); it then sets the guest count.
+  let visit = null, fee = null;
+  if (entrance.ENTRANCE_TYPES.includes(type) && f.visit_session) {
+    const read = entrance.readVisit(f);
+    if (read.error) errors.push({ msg: read.error });
+    else {
+      visit = read;
+      fee = entrance.entranceFee(await entrance.entranceRates(), visit);
+      f.num_guests = String(visit.guests);
+    }
+  }
+
   // No upper limit and no capacity check for staff bookings.
   if (!/^\d+$/.test(f.num_guests) || Number(f.num_guests) < 1) errors.push({ msg: 'Number of guests must be a whole number of at least 1.' });
 
@@ -333,6 +347,7 @@ router.post('/', requireAuth, requireRole('admin','staff'), async (req, res) => 
   // ── Pricing (staff may overwrite the auto-filled amounts) ──
   const total = Number(f.total_amount);
   if (!f.total_amount || !Number.isFinite(total) || total <= 0) errors.push({ msg: 'Total amount must be greater than zero.' });
+  if (fee && Number.isFinite(total) && total < fee.total) errors.push({ msg: 'The total cannot be less than the entrance fee.' });
   const downpayment = f.downpayment_req === ''
     ? (Number.isFinite(total) ? Math.ceil(total * (await downpaymentPercent()) / 100) : 0)
     : Number(f.downpayment_req);
@@ -399,13 +414,18 @@ router.post('/', requireAuth, requireRole('admin','staff'), async (req, res) => 
       const unit = hallIncluded ? 0 : (Number(resource.price) || 0);
       const line = hallIncluded ? 0 : items_.linePrice(resourceType, resource, schedule);
       await db.prepare(`INSERT INTO reservation_items (reservation_id, item_type, item_id, item_name, quantity, unit_price, total_price, notes) VALUES (?,?,?,?,1,?,?,?)`)
-        .run(resId, resourceType, resource.id, resource.name || '', unit, singleItem ? total : line, hallIncluded ? 'Included in the event package' : null);
+        .run(resId, resourceType, resource.id, resource.name || '', unit, singleItem ? total - (fee ? fee.total : 0) : line, hallIncluded ? 'Included in the event package' : null);
       // Mark the resource reserved so it stops showing as available while the booking is active.
       await db.prepare(`UPDATE ${RESOURCE_TABLES[resourceType]} SET status='reserved', updated_at=NOW() WHERE id=? AND status IN ('available','reserved')`).run(resource.id);
     }
     if (pkg) {
       await db.prepare(`INSERT INTO reservation_items (reservation_id, item_type, item_id, item_name, quantity, unit_price, total_price) VALUES (?,?,?,?,1,?,?)`)
         .run(resId, 'event_package', pkg.id, pkg.name || '', pkg.price || 0, singleItem ? total : (pkg.price || 0));
+    }
+
+    if (visit) {
+      await db.prepare('UPDATE reservations SET visit_session = ? WHERE id = ?').run(visit.session, resId);
+      await entrance.saveEntranceLines(resId, fee);
     }
 
     // Status history

@@ -62,7 +62,8 @@ function client() {
   };
 }
 // Form fields as an array of pairs so item_ids[] can repeat.
-const form = (obj, ids = []) => { const p = Object.entries(obj); for (const id of ids) p.push(['item_ids[]', String(id)]); return p; };
+// Guest room / cottage / venue posts need a Day Tour / Night Swimming choice; default it from num_guests.
+const form = (obj, ids = []) => { if (obj.contact_phone && obj.reservation_type !== 'event' && !obj.visit_session) obj = { visit_session: 'day', adults: obj.num_guests, ...obj }; const p = Object.entries(obj); for (const id of ids) p.push(['item_ids[]', String(id)]); return p; };
 const idFrom = (loc, prefix) => { const m = new RegExp(prefix + '(\\d+)').exec(loc || ''); return m ? Number(m[1]) : null; };
 
 async function itemsOf(resId) {
@@ -95,6 +96,7 @@ async function cleanup() {
 
 async function main() {
   await cleanup();
+  await setRates(0);   // the older checks expect item prices only; fees are checked at the end
   const staff = client(); await staff.login('qa-admin@local.test');
   const guest = client(); await guest.login('qa-guest@local.test');
   const guest2 = client(); await guest2.login('qa-guest2@local.test');
@@ -189,8 +191,10 @@ async function main() {
   check('old single-item reservation page loads', r.status === 200 && /Booked items/.test(r.text), `#${old.id}`);
   r = await staff.get('/reservations/view/calendar');
   check('staff calendar loads', r.status === 200);
+  r = await guest.get('/portal/calendar');
+  check('old availability calendar link redirects to rooms', r.status === 302 && /\/portal\/rooms$/.test(r.location), r.location);
   r = await guest.get('/portal/calendar/feed');
-  check('portal calendar feed loads', r.status === 200 && r.text.startsWith('['));
+  check('availability calendar feed is gone', r.status === 404, String(r.status));
   r = await staff.get('/reservations/availability?type=room&check_in_date=2027-03-01&check_out_date=2027-03-02');
   check('availability endpoint lists the booked room', r.status === 200 && JSON.parse(r.text).booked.includes(3), r.text);
 
@@ -295,6 +299,59 @@ async function extraChecks({ staff, guest, payMethod }) {
   check('portal room card shows the day-use rate', /Day use\s*<\/span>\s*<strong>₱2,500/.test(r.text));
 
   if (typeof venueChecks === 'function') await venueChecks({ staff, guest });
+  await entranceChecks({ staff, guest, payMethod });
+}
+
+// ═══ Entrance fees ═══════════════════════════════════════════════════════════
+async function setRates(on) {
+  await db.prepare("DELETE FROM settings WHERE `key` LIKE 'entrance\\_%'").run();
+  if (on === 0) for (const k of ['day_adult', 'day_kid', 'day_senior', 'night_adult', 'night_kid', 'night_senior']) {
+    await db.prepare("INSERT INTO settings (`key`, value, label, group_name) VALUES (?, '0', 'Entrance rate', 'booking')").run('entrance_' + k);
+  }
+}
+
+async function entranceChecks({ staff, guest, payMethod }) {
+  await setRates('default');
+  const book = (extra, ids) => guest.post('/portal/book', form({ reservation_type: 'cottage', check_in_date: '2027-07-01', num_guests: '1', payment_method: payMethod, contact_phone: '09171234567', ...extra }, ids));
+  const resOf = (id) => db.prepare('SELECT visit_session, num_guests, total_amount, downpayment_req FROM reservations WHERE id = ?').get(id);
+  const cottage = await db.prepare('SELECT price FROM cottages WHERE id = 1').get();
+
+  let r = await book({ visit_session: 'day', adults: '2', kids: '1', seniors: '1', start_time: '08:00', end_time: '17:00' }, [1]);
+  let id = idFrom(r.location, '/portal/my-reservations/');
+  let row = id && await resOf(id);
+  const day = cottage.price + 2 * 120 + 100 + 100;
+  check('day tour: total = cottage + adults×120 + kids×100 + seniors×100', row && row.total_amount === day && row.visit_session === 'day' && row.num_guests === 4, JSON.stringify(row) + ' expected ' + day);
+  check('day tour: downpayment is 50% of the total including entrance', row && row.downpayment_req === Math.ceil(day / 2));
+  let lines = id ? (await itemsOf(id)).filter(i => i.item_type === 'entrance') : [];
+  check('day tour: one breakdown line per kind of guest', lines.length === 3 && lines.reduce((s, l) => s + l.total_price, 0) === 440);
+  r = await guest.get('/portal/my-reservations/' + id);
+  check('guest booking page shows the breakdown', /Day Tour entrance: Adult/.test(r.text) && /<dt>Visit<\/dt><dd>Day Tour/.test(r.text) && /id="proofImageInput"/.test(r.text));
+  r = await staff.get('/reservations/' + id);
+  check('staff page shows the breakdown', /Night Swimming|Day Tour entrance: Senior/.test(r.text));
+
+  r = await book({ visit_session: 'night', adults: '1', kids: '1', seniors: '1', start_time: '18:00', end_time: '22:00' }, [1]);
+  id = idFrom(r.location, '/portal/my-reservations/');
+  row = id && await resOf(id);
+  check('night swimming after a day tour on the same cottage: 140 + 120 + 120', row && row.total_amount === cottage.price + 380, JSON.stringify(row));
+
+  r = await book({ check_in_date: '2027-07-02', visit_session: '', adults: '1', start_time: '08:00', end_time: '17:00', num_guests: '1' }, [1]);
+  check('no Day Tour / Night Swimming choice is refused', /\/portal\/book$/.test(r.location), r.location);
+  r = await book({ check_in_date: '2027-07-02', visit_session: 'day', adults: '0', start_time: '08:00', end_time: '17:00' }, [1]);
+  check('nobody coming is refused', /\/portal\/book$/.test(r.location), r.location);
+
+  r = await staff.post('/reservations', walkIn({ reservation_type: 'cottage', check_in_date: '2027-07-03', check_out_date: '2027-07-03', start_time: '08:00', end_time: '17:00', total_amount: '740', visit_session: 'day', adults: '2', kids: '0', seniors: '0' }, [1]));
+  id = idFrom(r.location, '/reservations/');
+  lines = id ? await itemsOf(id) : [];
+  check('walk-in: entrance line saved and lines add up to the total', lines.length === 2 && lines.reduce((s, l) => s + l.total_price, 0) === 740, JSON.stringify(lines.map(l => l.total_price)));
+
+  r = await guest.get('/portal/book?type=cottage');
+  check('booking page offers Day Tour and Night Swimming', /name="visit_session"/.test(r.text) && /Night Swimming/.test(r.text) && /name="seniors"/.test(r.text));
+  r = await staff.get('/reservations/new');
+  check('walk-in form offers Day Tour and Night Swimming', /name="visit_session"/.test(r.text));
+  r = await staff.get('/settings?tab=booking');
+  check('settings show the entrance rates', /name="entrance_night_adult"[\s\S]{0,120}value="140"/.test(r.text));
+  r = await guest.get('/portal/rooms');
+  check('guest pages no longer link to the availability calendar', !/portal\/calendar/.test(r.text));
 }
 
 // ═══ CHANGE 3: venue types ═══════════════════════════════════════════════════

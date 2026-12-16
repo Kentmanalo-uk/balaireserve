@@ -43,7 +43,7 @@ router.get('/sitemap.xml', async (req, res) => {
   const base = baseUrl(req);
   const urls = [
     ['/', 'daily', '1.0'], ['/portal/rooms', 'daily', '0.9'], ['/portal/cottages', 'daily', '0.9'],
-    ['/portal/venues', 'daily', '0.9'], ['/portal/calendar', 'daily', '0.7'], ['/portal/inquire', 'monthly', '0.5'],
+    ['/portal/venues', 'daily', '0.9'], ['/portal/inquire', 'monthly', '0.5'],
     ['/faq', 'monthly', '0.5'], ['/privacy', 'yearly', '0.3'], ['/terms', 'yearly', '0.3'],
   ].map(([path, freq, pri]) => ({ loc: base + path, freq, pri }));
   const lists = [

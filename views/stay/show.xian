@@ -156,7 +156,7 @@
             <li><span class="sd-when"><%= p.when %></span><span class="sd-what"><%= p.what %></span></li>
             <% } %>
           </ul>
-          <% if (blocked.length > shown.length) { %><p class="sd-small">and <%= blocked.length - shown.length %> more later on. See the <a href="/portal/calendar">availability calendar</a>.</p><% } %>
+          <% if (blocked.length > shown.length) { %><p class="sd-small">and <%= blocked.length - shown.length %> more later on.</p><% } %>
         </details>
         <% } %>
         <p class="sd-small">Availability is checked again when you submit your booking, in case someone books the same <%= isRoom ? 'nights' : 'time' %> first.</p>
